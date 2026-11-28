@@ -6,7 +6,7 @@ import { getContext } from '../../../extensions.js';
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.38.0';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.38.1';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -9696,8 +9696,8 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
     const _leftLayout = _slotMainX < 50;
     const _slot0X = (_leftLayout ? 30 : 70) + 'vw';
     const _slot1X = (_leftLayout ? 70 : 30) + 'vw';
-    const _slot2X = (_leftLayout ? 94 : 6) + 'vw';
-    const _slot3X = (_leftLayout ? 6 : 94) + 'vw';
+    const _slot2X = (_leftLayout ? 90 : 10) + 'vw';
+    const _slot3X = (_leftLayout ? 10 : 90) + 'vw';
     const _idleNames = cast.filter(function (n) { return n !== mainName && !(_twoLit && n === _listenerName); });
     const _mainSlot = st.slotMap[mainName] === 1 ? 1 : 0;
     const setStyle = function (img, isMain, slotIdx, isListener) {
@@ -9733,14 +9733,15 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
         img.style.setProperty('--ac-pos-x', _pos);
         if (_fitMode) {
             // 单主位放大；待命角色缩小、下沉到左右下角
-            const _h = _isIdle ? 52 : 100;
+            const _h = _isIdle ? 52 : 92;
             const _wMax = _isIdle ? 22 : 62;
             // 统一用高度对齐：宽度随原图比例，避免宽图被 30vw 卡小
             img.style.width = 'auto';
             img.style.height = _h + 'vh';
             img.style.maxWidth = _wMax + 'vw';
             img.style.maxHeight = 'none';
-            img.style.bottom = _isIdle ? '-2vh' : '-6vh';
+            img.style.top = _isIdle ? '' : '10vh';
+            img.style.bottom = _isIdle ? '-2vh' : 'auto';
         } else {
             img.style.width = '';
             img.style.height = '';

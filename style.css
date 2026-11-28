@@ -666,3 +666,33 @@
 @media (max-width: 380px) {
   #ac-main { padding: 14px 10px 28px; }
 }
+
+/* ── 躺姿/横图立绘：不要按站姿高度硬裁，等比放进半屏 ── */
+#ac-gal-sprites .ac-gal-sprite.landscape.main {
+  width: auto !important;
+  height: auto !important;
+  max-width: 82vw !important;
+  max-height: 64vh !important;
+  top: 42% !important;
+  bottom: auto !important;
+  object-fit: contain !important;
+  object-position: center !important;
+  transform: translate(-50%, -50%) scale(1.02) !important;
+}
+#ac-gal-sprites .ac-gal-sprite.landscape.side.idle,
+#ac-gal-sprites .ac-gal-sprite.landscape.side {
+  width: auto !important;
+  height: auto !important;
+  max-width: 26vw !important;
+  max-height: 32vh !important;
+  top: 56% !important;
+  bottom: auto !important;
+  object-fit: contain !important;
+  object-position: center !important;
+  transform: translate(-50%, -50%) scale(.88) !important;
+}
+@media (max-width: 900px) {
+  #ac-gal-sprites .ac-gal-sprite.landscape.main { max-width: 92vw !important; max-height: 52vh !important; top: 38% !important; }
+  #ac-gal-sprites .ac-gal-sprite.landscape.side.idle,
+  #ac-gal-sprites .ac-gal-sprite.landscape.side { max-width: 34vw !important; max-height: 24vh !important; }
+}
