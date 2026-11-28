@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
- * yek命运织机 v0.36.5 —— 酒馆助手（Tavern Helper）单文件版
+ * yek命运织机 v0.36.6 —— 酒馆助手（Tavern Helper）单文件版
  *
  * 用法：酒馆助手 → 脚本库 → 新建脚本 → 粘贴本文件全部内容 → 保存
  * 依赖：JS-Slash-Runner（酒馆助手）4.x
@@ -385,7 +385,7 @@ function galV2Resolve(segs, names) {
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.36.5';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.36.6';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -11297,6 +11297,11 @@ function galStripLegacyStageTags() {
 }
 
 function galLoad() {
+    // Galgame 没开着时绝不跑舞台导演/立绘
+    try {
+        const _ov = document.getElementById('ac-gal-overlay');
+        if (!_ov || !_ov.classList.contains('on')) return;
+    } catch (eOv) { return; }
     if (!galChatAlive()) {
         state.gal = null;
         try { galClose(); } catch (e) { /* ignore */ }
