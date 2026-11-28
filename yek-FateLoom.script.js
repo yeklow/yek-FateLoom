@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
- * yek命运织机 v0.37.3 —— 酒馆助手（Tavern Helper）单文件版
+ * yek命运织机 v0.37.4 —— 酒馆助手（Tavern Helper）单文件版
  *
  * 用法：酒馆助手 → 脚本库 → 新建脚本 → 粘贴本文件全部内容 → 保存
  * 依赖：JS-Slash-Runner（酒馆助手）4.x
@@ -385,7 +385,7 @@ function galV2Resolve(segs, names) {
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.37.3';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.37.4';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -4912,6 +4912,7 @@ function wireUpdate() {
             }
         }
         if (msg) msg.textContent = '完成：成功 ' + ok + ' 个' + (fail.length ? '，失败 ' + fail.length + ' 个' : '');
+        if (settings().importReview && ok > 0) { try { persist(); } catch (e) { /* ignore */ } }
         toast('一键补全：成功 ' + ok + ' 个' + (fail.length ? '，失败：' + fail.join('、') : ''), null, 5000);
         state.dirCache = null;
         try { await refreshDirCache(book); } catch (e) { /* ignore */ }
@@ -5080,7 +5081,8 @@ async function applyAppend() {
     const r = state.rewrite;
     if (!r) return;
     const box = $("ac-rw-text");
-    if (box && String(box.value || "").trim()) r.neu = String(box.value);
+    if (box) r.neu = String(box.value || "");
+    if (!String(r.neu || "").trim()) { toast("增补内容为空，已取消追加", null, 3000); return; }
     const book = effectiveBook();
     const prog = toastProgress("正在追加…");
     try {
@@ -5692,14 +5694,14 @@ async function refreshDirCache(forBook) {
             for (const line of String(e.content || '').split('\n')) {
                 const cells = line.split('|').map(function (x) { return x.trim(); });
                 const a = cells.indexOf('姓名');
-                if (a > 0) {
+                if (a >= 0) {
                     iName = a;
                     const p = cells.findIndex(function (x) { return /所在地点|^地点|位置/.test(x); });
                     const q = cells.findIndex(function (x) { return /在场状态|^在场/.test(x); });
                     const g0 = cells.findIndex(function (x) { return x === '性别' || /^性别/.test(x); });
-                    if (p > 0) iPlace = p;
-                    if (q > 0) iPresent = q;
-                    if (g0 > 0) iGender = g0;
+                    if (p >= 0) iPlace = p;
+                    if (q >= 0) iPresent = q;
+                    if (g0 >= 0) iGender = g0;
                     foundHeader = true;
                     break;
                 }
@@ -5714,7 +5716,7 @@ async function refreshDirCache(forBook) {
                 if (!nm3 || /^-+$/.test(nm3) || nm3 === '姓名') continue;
                 const place = cells[iPlace] || '';
                 const pres = cells[iPresent] || '';
-                const gv = iGender > 0 ? (cells[iGender] || '') : '';
+                const gv = iGender >= 0 ? (cells[iGender] || '') : '';
                 // 索引表里只有名字的行不能覆盖已经解析到的详细行
                 const prev = dbCast[nm3];
                 if (prev && !place && !pres) continue;
@@ -5744,7 +5746,7 @@ async function refreshDirCache(forBook) {
                 const cells = line.split('|').map(function (x) { return x.trim(); });
                 if (col < 0) {
                     const idx = cells.indexOf('当前详细地点');
-                    if (idx > 0) col = idx;
+                    if (idx >= 0) col = idx;
                     continue;
                 }
                 if (cells.length <= col) continue;
@@ -8825,7 +8827,7 @@ async function galImportZipPack(file, statusEl, previewEl, onChange) {
             const thumbs = g.items.slice(0, 6).map(function (it) {
                 let u = '';
                 try { u = URL.createObjectURL(new Blob([it.data], { type: 'image/*' })); } catch (e) { u = ''; }
-                return '<img src="' + u + '" style="width:36px;height:50px;object-fit:contain;background:rgba(255,255,255,.05);border-radius:4px" title="' + esc(it.label) + '">';
+                return '<img src="' + u + '" onload="try{URL.revokeObjectURL(this.src)}catch(e){}" style="width:36px;height:50px;object-fit:contain;background:rgba(255,255,255,.05);border-radius:4px" title="' + esc(it.label) + '">';
             }).join('');
             return '<div class="ac-zip-group" data-gi="' + gi + '" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px dashed rgba(143,217,182,.18);flex-wrap:wrap">' +
                 '<div style="flex:0 0 auto;display:flex;gap:3px">' + thumbs + '</div>' +
@@ -12129,6 +12131,12 @@ function galContinueLast() {
         const reopen = function () {
             if (done) return;
             done = true;
+            try {
+                if (evs && evt && evt.GENERATION_ENDED) {
+                    if (evs.removeListener) evs.removeListener(evt.GENERATION_ENDED, reopen);
+                    else if (evs.off) evs.off(evt.GENERATION_ENDED, reopen);
+                }
+            } catch (e) { /* ignore */ }
             setTimeout(function () { try { galOpen(); } catch (e) { /* ignore */ } }, 700);
         };
         try {
@@ -13070,8 +13078,6 @@ function runDirector() {
         const meta = dirMeta();
         const floorNow = msgTexts().length;
         if (!playerPicked && meta.lastFloor != null && floorNow - meta.lastFloor < every) { clearDirector(); return; }
-        meta.lastFloor = floorNow;
-        persist();
 
         // 注入的这个词必须真的在某个条目的 keys 里，否则扫不到
         const triggerOf = function (nm5) {
@@ -13127,6 +13133,8 @@ function runDirector() {
                 "除非和正在发生的事直接矛盾，否则不要跳过。",
             ].filter(Boolean).join(String.fromCharCode(10));
             ctx.setExtensionPrompt(DIR_KEY, text2, pos, depth, true, 0);
+            meta.lastFloor = msgTexts().length;
+            persist();
             try { state.dirInject.unshift({ at: Date.now(), name: (sg && sg.name) || '', len: String(text2 || '').length, forced: false }); state.dirInject = state.dirInject.slice(0, 8); } catch (e) {}
             try { const nmI = (state.dirInject || [])[0] && state.dirInject[0].name; if (nmI) { const lg = dirLog(); lg[nmI] = Math.max(0, msgTexts().length - 1); persist(); } } catch (e) {}
             state.dirLast = { at: Date.now(), name: sg.name, text: text2, gap: 0, by: "llm" };
@@ -13150,6 +13158,8 @@ function runDirector() {
         // 指定的人贴得更近：depth 0 = 紧贴在这一段之后，模型很难忽略
         const useDepth = (res.pick && res.pick.forced) ? 0 : depth;
         ctx.setExtensionPrompt(DIR_KEY, text, pos, useDepth, true, 0);
+        meta.lastFloor = msgTexts().length;
+        persist();
             try { state.dirInject.unshift({ at: Date.now(), name: res.pick.name, len: String(text || '').length, forced: !!res.pick.forced }); state.dirInject = state.dirInject.slice(0, 8); } catch (e) {}
             try { const nmI = (state.dirInject || [])[0] && state.dirInject[0].name; if (nmI) { const lg = dirLog(); lg[nmI] = Math.max(0, msgTexts().length - 1); persist(); } } catch (e) {}
         state.dirLast = { at: Date.now(), name: res.pick.name, text: text, gap: res.pick.gap, by: "script" };
@@ -13845,6 +13855,11 @@ function ensureMini() {
         render();
     });
     document.getElementById('ac-mini-body').addEventListener('click', function (e) {
+        if (e.target.closest && e.target.closest('#ac-mini-inj')) {
+            const box = document.getElementById('ac-mini-injtext');
+            if (box) box.style.display = box.style.display === 'none' ? 'block' : 'none';
+            return;
+        }
         const btn = e.target.closest && e.target.closest('[data-every]');
         if (!btn) return;
         settings().directorEvery = Number(btn.dataset.every) || 3;
