@@ -6,7 +6,7 @@ import { getContext } from '../../../extensions.js';
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.24.4';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.36.5';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -564,6 +564,7 @@ const DEFAULTS = {
     advance: true,          // 正文末尾带一句 20~50 字剧情推进
     speakerTag: true,       // 让 AI 在台词前显式标注【说话人】（根治名字乱标）
     hideChatTags: true,     // 在聊天显示里隐藏【角色名】：标注（只影响显示，不改聊天记录）
+    hideGalSpeaker: true,   // Galgame 正文/名牌隐藏说话人（只影响显示，AI 仍能看见原始标注）
     formatPreset: 'classic', // 正文格式预设：classic=环境斜体/动作粗体/内心折叠；webnovel=网文音效流（###音效行）
     vnMode: false,          // Galgame 模式：正文逐段点击显示
     vnTypewriter: true,     // Galgame 打字机效果（逐字显示）
@@ -573,11 +574,12 @@ const DEFAULTS = {
     vnSpriteSize: 132,      // 立绘高度（%），90~200
     vnSpriteX: 68,          // 立绘水平中心（%），自定义构图用
     vnSpriteY: 0,           // 立绘上下偏移（vh）
-    vnUniformSprite: true,  // 自动统一立绘大小（按透明边裁剪后的实际人物高度归一）
+    vnUniformSprite: true,  // 统一身高模式下：按透明边裁剪后的实际人物高度归一
+    vnSpriteFit: 'contain', // 立绘适配：contain=完整显示（推荐，站/坐/躺都不出框）/ uniform=统一身高（旧版）
     vnLayoutMigratedV2: false, // 旧默认构图（center/112）迁移标记
     vnAutoReroll: true,      // 检测到 AI 回复被截断时自动重roll（Galgame 里）
     vnAutoRerollMax: 2,      // 自动重roll 最多几次
-    vnStallSeconds: 10,      // 连续多少秒没有新字就判定为卡住/截断（5~10 秒）
+    vnStallSeconds: 30,      // 连续多少秒没有新字就判定为卡住/截断（30~120 秒，思考型模型需要更长）
     vnRerollDelay: 15,       // 自动重roll 前等待多少秒（让服务端冷却、其它后台任务跑完）
     theme: 'mint',          // 配色主题：mint/ocean/plum/sakura/forest/light
     vnSpriteDir: 'sprites', // 立绘文件夹（扩展目录下）
@@ -585,7 +587,13 @@ const DEFAULTS = {
     vnSpriteFallback: 'default', // 没有专属立绘时：default=用默认素材包 / none=不显示
     vnEmotionMode: 'ai',    // 表情识别：ai=按内容判情绪（像官方）/ keyword=关键词
     vnEmoScope: 'segment',  // 表情变化：segment=每段一个表情（默认）/ beat=逐句
+    vnEmoChangeEvery: 2,    // 同一场景内至少每 N 段换一次主表情（增加演出变化）
+    vnDirectorThink: 'medium', // 导演思考强度：off/low/medium/high
     vnEmoPick: 'random',    // 整段表情挑选：random=候选随机（默认，稀有优先）/ weighted=加权最高
+    vnNsfwFair: 'phase',   // NSFW 调度：phase=阶段桶+饥饿（默认）/ balanced=软保底 / nsfw10=严格轮换 / all22=全部22张严格 / off=语义优先
+    nsfwFairSteps: {},      // balanced 模式：每张 NSFW 表情连续未出场段数
+    nsfwFairMigratedV2: false, // 0.25.1 的 nsfw10 旧默认迁移到 balanced
+    nsfwFairMigratedV3: false, // 0.26 迁移到 phase
     emoUsage: {},           // 22 张立绘表情的使用计数（稀有度调度器用，跨消息累计）
     spriteExpr: {},         // { 角色名: { en表情: { url, t } } } 表情差分
     envPool: [],            // [{ id, name, url, t }] 环境池
@@ -683,6 +691,18 @@ function settings() {
         if (!s.vnSpritePos || s.vnSpritePos === 'center') s.vnSpritePos = 'right-third';
         if (!s.vnSpriteSize || Number(s.vnSpriteSize) === 112) s.vnSpriteSize = 132;
         s.vnLayoutMigratedV2 = true;
+        try { persist(); } catch (e) { /* ignore */ }
+    }
+    if (!s.nsfwFairMigratedV2) {
+        // 0.25.1 的默认是严格轮换；升级后默认改成软保底（用户手动选过 nsfw10 也会被迁移一次）
+        if (!s.vnNsfwFair || s.vnNsfwFair === 'nsfw10') s.vnNsfwFair = 'balanced';
+        s.nsfwFairMigratedV2 = true;
+        try { persist(); } catch (e) { /* ignore */ }
+    }
+    if (!s.nsfwFairMigratedV3) {
+        // 0.26 起默认改成阶段桶；旧 balanced/严格轮换都迁移一次
+        if (s.vnNsfwFair !== 'phase') s.vnNsfwFair = 'phase';
+        s.nsfwFairMigratedV3 = true;
         try { persist(); } catch (e) { /* ignore */ }
     }
     return s;
@@ -940,7 +960,7 @@ async function callLLM(prompt, opts) {
             const sid = await ensureSecret();
             const maxTok = Number((opts && opts.maxTokens) || s.maxTokens) || 6000;
             const reqBody = function (useStream) {
-                return JSON.stringify({
+                const b = {
                     chat_completion_source: 'custom',
                     custom_url: base,
                     custom_include_headers: resolveHeaders(),
@@ -948,9 +968,17 @@ async function callLLM(prompt, opts) {
                     model: s.model,
                     messages: [{ role: 'user', content: prompt }],
                     max_tokens: maxTok,
-                    temperature: Number(s.temperature) || 0.7,
+                    temperature: Number((opts && opts.temperature != null) ? opts.temperature : (s.temperature || 0.7)),
                     stream: useStream,
-                });
+                };
+                if (opts && opts.reasoningEffort) {
+                    b.reasoning_effort = String(opts.reasoningEffort);
+                }
+                if (opts && opts.disableThinking) {
+                    b.reasoning_effort = 'low';
+                    b.chat_template_kwargs = { enable_thinking: false };
+                }
+                return JSON.stringify(b);
             };
             const doFetch = async function (useStream) {
                 return await fetch('/api/backends/chat-completions/generate', {
@@ -993,7 +1021,7 @@ async function callLLM(prompt, opts) {
                             chat_completion_source: 'custom', custom_url: base, custom_include_headers: resolveHeaders(),
                             secret_id: sid || undefined, model: s.model,
                             messages: [{ role: 'user', content: String(prompt || '') + String.fromCharCode(10, 10) + '[直接输出结果，不要输出思考过程]' }],
-                            max_tokens: Math.min(16000, Math.max(6000, (maxTok || 6000) * 2)),
+                            max_tokens: Math.min(32000, Math.max(12000, (maxTok || 6000) * 2)),
                             temperature: 0.3, stream: false,
                         };
                         if (!stripExtra) {
@@ -1032,9 +1060,16 @@ async function callLLM(prompt, opts) {
                 model: s.model,
                 messages: [{ role: 'user', content: prompt }],
                 max_tokens: maxTok2,
-                temperature: Number(s.temperature) || 0.7,
+                temperature: Number((opts && opts.temperature != null) ? opts.temperature : (s.temperature || 0.7)),
                 stream: useStream,
             };
+            if (opts && opts.reasoningEffort) {
+                body.reasoning_effort = String(opts.reasoningEffort);
+            }
+            if (opts && opts.disableThinking) {
+                body.reasoning_effort = 'low';
+                body.chat_template_kwargs = { enable_thinking: false };
+            }
             try {
                 return await fetch(base, {
                     method: 'POST',
@@ -3639,10 +3674,23 @@ function wireGalDisplaySettings() {
                 spPos.addEventListener('change', function () {
                     settings().vnSpritePos = String(spPos.value || 'right-third');
                     persist();
-                    try { if (state.gal) galRender(); } catch (e) { /* ignore */ }
+                    galLivePreview();
                 });
             }
             spPos.value = String(settings().vnSpritePos || 'right-third');
+        }
+        const spFit = $('ac-sprite-fit');
+        if (spFit) {
+            if (!spFit._bound) {
+                spFit._bound = true;
+                spFit.addEventListener('change', function () {
+                    settings().vnSpriteFit = (String(spFit.value) === 'uniform') ? 'uniform' : 'contain';
+                    persist(); galSyncFitYDisabled(); galLivePreview();
+                    toast('立绘适配：' + (settings().vnSpriteFit === 'uniform' ? '统一身高（旧版）' : '完整显示'), null, 2200);
+                });
+            }
+            spFit.value = (String(settings().vnSpriteFit || 'contain') === 'uniform') ? 'uniform' : 'contain';
+            galSyncFitYDisabled();
         }
         const spSize = $('ac-sprite-size');
         if (spSize) {
@@ -3692,8 +3740,11 @@ function wireGalDisplaySettings() {
             spReset.addEventListener('click', function () {
                 const s = settings();
                 s.vnSpritePos = 'right-third'; s.vnSpriteX = 68; s.vnSpriteY = 0; s.vnSpriteSize = 132;
+                s.vnSpriteFit = 'contain';
                 persist();
                 const posSel = $('ac-sprite-pos'); if (posSel) posSel.value = 'right-third';
+                const fitSel = $('ac-sprite-fit'); if (fitSel) fitSel.value = 'contain';
+                galSyncFitYDisabled();
                 const xEl = $('ac-sprite-x'); if (xEl) xEl.value = '68';
                 const yEl = $('ac-sprite-y'); if (yEl) yEl.value = '0';
                 const zEl = $('ac-sprite-size'); if (zEl) zEl.value = '132';
@@ -3717,45 +3768,30 @@ function wireGalDisplaySettings() {
             }
             spFb.value = String(settings().vnSpriteFallback || 'default');
         }
-        const spEmo = $('ac-emo-mode');
-        if (spEmo) {
-            if (!spEmo._bound) {
-                spEmo._bound = true;
-                spEmo.addEventListener('change', function () {
-                    settings().vnEmotionMode = String(spEmo.value || 'ai');
+        const spEvery = $('ac-emo-every');
+        if (spEvery) {
+            if (!spEvery._bound) {
+                spEvery._bound = true;
+                spEvery.addEventListener('change', function () {
+                    settings().vnEmoChangeEvery = Math.max(2, Number(spEvery.value) || 3);
                     persist();
-                    toast('表情识别：' + (settings().vnEmotionMode === 'ai' ? 'AI 识别（按内容判情绪）' : '关键词'), null, 2500);
+                    toast('表情变化：每 ' + settings().vnEmoChangeEvery + ' 段换一次', null, 2200);
                     try { if (state.gal) galRender(); } catch (e) { /* ignore */ }
                 });
             }
-            spEmo.value = String(settings().vnEmotionMode || 'ai');
+            spEvery.value = String(Math.max(2, Number(settings().vnEmoChangeEvery) || 3));
         }
-        const spScope = $('ac-emo-scope');
-        if (spScope) {
-            if (!spScope._bound) {
-                spScope._bound = true;
-                spScope.addEventListener('change', function () {
-                    settings().vnEmoScope = String(spScope.value || 'segment');
+        const spThink = $('ac-dir-think');
+        if (spThink) {
+            if (!spThink._bound) {
+                spThink._bound = true;
+                spThink.addEventListener('change', function () {
+                    settings().vnDirectorThink = String(spThink.value || 'medium');
                     persist();
-                    toast('表情变化：' + (settings().vnEmoScope === 'segment' ? '整段（每段一个表情）' : '逐句'), null, 2500);
-                    try { if (state.gal) galRender(); } catch (e) { /* ignore */ }
+                    toast('导演思考强度：' + settings().vnDirectorThink, null, 2200);
                 });
             }
-            spScope.value = String(settings().vnEmoScope || 'segment');
-        }
-        const spPick = $('ac-emo-pick');
-        if (spPick) {
-            if (!spPick._bound) {
-                spPick._bound = true;
-                spPick.addEventListener('change', function () {
-                    settings().vnEmoPick = String(spPick.value || 'random');
-                    try { if (typeof _galSegPickCache === 'object') for (const k in _galSegPickCache) delete _galSegPickCache[k]; } catch (e) { /* ignore */ }
-                    persist();
-                    toast('整段表情挑选：' + (settings().vnEmoPick === 'random' ? '候选随机（稀有优先）' : '加权最高'), null, 2500);
-                    try { if (state.gal) galRender(); } catch (e) { /* ignore */ }
-                });
-            }
-            spPick.value = String(settings().vnEmoPick || 'random');
+            spThink.value = String(settings().vnDirectorThink || 'medium');
         }
 }
 
@@ -3915,6 +3951,19 @@ async function refreshOverview() {
             });
         }
     }
+    const hgs = $('ac-hide-gal-speaker');
+    if (hgs) {
+        hgs.checked = settings().hideGalSpeaker !== false;
+        if (!hgs._bound) {
+            hgs._bound = true;
+            hgs.addEventListener('change', function () {
+                settings().hideGalSpeaker = !!hgs.checked;
+                persist();
+                toast('Galgame 正文隐藏说话人：' + (hgs.checked ? '开（AI 仍能看见）' : '关'), null, 2400);
+                try { if (state.gal) galRender(); } catch (e) { /* ignore */ }
+            });
+        }
+    }
     const arm = $('ac-auto-reroll-max');
     if (arm) {
         arm.value = String(Number(settings().vnAutoRerollMax) || 2);
@@ -3929,11 +3978,11 @@ async function refreshOverview() {
     }
     const ta = $('ac-stall-seconds');
     if (ta) {
-        ta.value = String(Number(settings().vnStallSeconds) || 10);
+        ta.value = String(Math.max(30, Math.min(120, Number(settings().vnStallSeconds) || 30)));
         if (!ta._bound) {
             ta._bound = true;
             ta.addEventListener('change', function () {
-                settings().vnStallSeconds = Math.max(5, Math.min(10, Number(ta.value) || 10));
+                settings().vnStallSeconds = Math.max(30, Math.min(120, Number(ta.value) || 30));
                 persist();
                 toast('判定截断：连续 ' + settings().vnStallSeconds + ' 秒没有新字', null, 2600);
             });
@@ -5597,7 +5646,7 @@ function directorPick() {
     }
 
     // 轮流出场：谁最久没出现就推谁。不看关键词、不看场景词 ——
-    // 「阿姨」会命中「白阿姨」这种误判，按词匹配本身不可靠，索性不用。
+    // 「阿姨」会命中「角色乙」这种误判，按词匹配本身不可靠，索性不用。
     const sorted = pool.slice().sort(function (x, y) { return y.gap - x.gap; });
     const pick = sorted[0];
     pick.strength = 'strong';
@@ -5880,22 +5929,39 @@ function galStyle() {
         '#ac-gal-sprites{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}',
         '#ac-gal-sprites::after{content:"";position:absolute;left:0;right:0;bottom:0;height:8vh;background:linear-gradient(to top,rgba(8,10,16,.30),transparent);z-index:4;pointer-events:none}',
         '#ac-gal-sprites.hide{display:none}',
-        '#ac-gal-sprites .ac-gal-sprite{position:absolute;left:var(--ac-pos-x,50%);right:auto;margin:0;bottom:calc(-1 * var(--ac-sprite-sink,44%));height:var(--ac-sprite-h,132%);max-width:var(--ac-sprite-maxw,56vw);object-fit:contain;object-position:bottom center;transform:translateX(-50%) translateY(var(--ac-sprite-dy,0vh));transform-origin:50% 85%;filter:drop-shadow(0 0 2px rgba(255,255,255,.18)) drop-shadow(0 14px 30px rgba(8,14,26,.42));opacity:0;transition:opacity .32s ease,transform .38s cubic-bezier(.22,1,.36,1),filter .35s ease,left .42s cubic-bezier(.22,1,.36,1),height .38s ease,bottom .38s ease,mask-image .3s ease;mask-image:linear-gradient(to bottom,#000 0%,#000 90%,rgba(0,0,0,.6) 98%,transparent 100%);-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 90%,rgba(0,0,0,.6) 98%,transparent 100%)}',
+        '#ac-gal-sprites .ac-gal-sprite{position:absolute;left:var(--ac-pos-x,50%);right:auto;margin:0;bottom:calc(-1 * var(--ac-sprite-sink,44%));height:var(--ac-sprite-h,132%);max-width:var(--ac-sprite-maxw,56vw);object-fit:contain;object-position:bottom center;transform:translateX(-50%) translateY(var(--ac-sprite-dy,0vh));transform-origin:50% 85%;filter:drop-shadow(0 0 2px rgba(255,255,255,.18)) drop-shadow(0 14px 30px rgba(8,14,26,.42));opacity:0;transition:opacity .2s ease,filter .3s ease;mask-image:linear-gradient(to bottom,#000 0%,#000 90%,rgba(0,0,0,.6) 98%,transparent 100%);-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 90%,rgba(0,0,0,.6) 98%,transparent 100%)}',
         '#ac-gal-sprites .ac-gal-sprite.on{opacity:1}',
-        '#ac-gal-sprites .ac-gal-sprite.main{z-index:3;transform:translateX(-50%) translateY(var(--ac-sprite-dy,0vh));filter:brightness(1.02) contrast(1.02) saturate(1.05) drop-shadow(0 0 2px rgba(255,255,255,.2)) drop-shadow(0 16px 34px rgba(8,14,26,.45))}',
-        '#ac-gal-sprites .ac-gal-sprite.side{z-index:2;transform:translateX(-50%) translateY(calc(var(--ac-sprite-dy,0vh) + 2.5vh)) scale(.90);filter:brightness(.70) saturate(.85) drop-shadow(0 6px 16px rgba(8,14,26,.40))}',
-        '#ac-gal-sprites .ac-gal-sprite.side.side-far{z-index:1;transform:translateX(-50%) translateY(calc(var(--ac-sprite-dy,0vh) + 4.5vh)) scale(.84);filter:brightness(.58) saturate(.78) drop-shadow(0 6px 16px rgba(8,14,26,.36))}',
+        '#ac-gal-sprites .ac-gal-sprite.main{z-index:3;transform:translateX(-50%) translateY(var(--ac-sprite-dy,0vh)) scale(1.02);filter:brightness(1.04) contrast(1.02) saturate(1.05) drop-shadow(0 0 2px rgba(255,255,255,.2)) drop-shadow(0 16px 34px rgba(8,14,26,.45))}',
+        '#ac-gal-sprites .ac-gal-sprite.side{z-index:2;transform:translateX(-50%) translateY(calc(var(--ac-sprite-dy,0vh) + 2.5vh)) scale(.90);filter:brightness(.52) saturate(.78) drop-shadow(0 6px 16px rgba(8,14,26,.40))}',
+        '#ac-gal-sprites .ac-gal-sprite.side.lit{z-index:2;transform:translateX(-50%) translateY(calc(var(--ac-sprite-dy,0vh) + 1.2vh)) scale(1.02);filter:brightness(1.01) contrast(1.01) saturate(1.03) drop-shadow(0 10px 24px rgba(8,14,26,.40))}',
+        '#ac-gal-sprites .ac-gal-sprite.side.idle{z-index:1;transform:translateX(-50%) translateY(calc(var(--ac-sprite-dy,0vh) + 5vh)) scale(.80);filter:brightness(.36) saturate(.68) drop-shadow(0 6px 16px rgba(8,14,26,.34))}',
+        '#ac-gal-sprites .ac-gal-sprite.side.side-far{z-index:1;transform:translateX(-50%) translateY(calc(var(--ac-sprite-dy,0vh) + 4.5vh)) scale(.84);filter:brightness(.46) saturate(.72) drop-shadow(0 6px 16px rgba(8,14,26,.36))}',
         '#ac-gal-sprites .ac-gal-sprite.dim{filter:brightness(.88) contrast(.99) saturate(.95) drop-shadow(0 10px 24px rgba(8,14,26,.32))}',
         '#ac-gal-sprites .ac-gal-sprite.side.dim{filter:brightness(.66) contrast(.97) saturate(.8) drop-shadow(0 8px 18px rgba(8,14,26,.34))}',
         '#ac-gal-sprites .ac-gal-sprite.avatar{bottom:auto;height:calc(var(--ac-sprite-h,70%) * .5);border-radius:20px;border:3px solid rgba(255,255,255,.85);box-shadow:0 16px 40px rgba(15,23,42,.32);object-fit:cover}',
+        // 完整显示模式：给每个立绘一个固定安全画框，contain 等比缩放，整张人物永远不出框；
+        // 不再按“人物高度”放大，也不再用负 bottom 沉底裁切。
+        '#ac-gal-sprites.fit .ac-gal-sprite{height:var(--ac-sprite-fit-h,88vh);width:var(--ac-sprite-fit-w,56vw);max-width:none;bottom:0;object-fit:contain;object-position:bottom center;transform:translateX(-50%);transform-origin:50% 100%}',
+        '#ac-gal-sprites.fit .ac-gal-sprite.main{height:var(--ac-sprite-fit-h,88vh);width:var(--ac-sprite-fit-w,56vw);transform:translateX(-50%) scale(1.02)}',
+        '#ac-gal-sprites.fit .ac-gal-sprite.side{height:calc(var(--ac-sprite-fit-h,88vh) * .88);width:calc(var(--ac-sprite-fit-w,56vw) * .82);transform:translateX(-50%) scale(.90)}',
+        '#ac-gal-sprites.fit .ac-gal-sprite.side.lit{height:var(--ac-sprite-fit-h,88vh);width:var(--ac-sprite-fit-w,56vw);transform:translateX(-50%) scale(1.02)}',
+        '#ac-gal-sprites.fit .ac-gal-sprite.side.side-far{height:calc(var(--ac-sprite-fit-h,88vh) * .82);width:calc(var(--ac-sprite-fit-w,56vw) * .74);transform:translateX(-50%) scale(.84)}',
+        // 横躺/宽幅立绘：不贴底，整张在画框内垂直居中（否则贴底会像“趴在地上”）
+        '#ac-gal-sprites.fit .ac-gal-sprite.landscape{top:50%;bottom:auto;object-position:center;transform:translate(-50%,-50%)}',
+        '#ac-gal-sprites.fit .ac-gal-sprite.landscape.main{top:50%;bottom:auto;transform:translate(-50%,-50%)}',
+        '#ac-gal-sprites.fit .ac-gal-sprite.landscape.side{top:50%;bottom:auto;transform:translate(-50%,-50%) scale(.90)}',
+        '#ac-gal-sprites.fit .ac-gal-sprite.landscape.side.side-far{top:50%;bottom:auto;transform:translate(-50%,-50%) scale(.84)}',
+        '#ac-gal-sprites.fit .ac-gal-sprite.avatar{height:auto;width:auto;max-height:var(--ac-sprite-fit-h,88vh);max-width:calc(var(--ac-sprite-fit-w,56vw) * .55);bottom:0;border-radius:16px;object-fit:contain}',
         '@keyframes acGalBreathe{0%,100%{translate:0 0}50%{translate:0 -5px}}',
         '#ac-gal-sprites .ac-gal-sprite.on{animation:acGalBreathe 4.8s ease-in-out infinite;transform-origin:bottom center}',
         '@keyframes acGalJump{0%,100%{translate:0 0}38%{translate:0 -22px}72%{translate:0 -6px}}',
         '@keyframes acGalSink{0%{translate:0 0}45%{translate:0 14px}100%{translate:0 0}}',
         '@keyframes acGalShake{0%,100%{translate:0 0;rotate:0deg}20%,60%{translate:-7px 0;rotate:-.5deg}40%,80%{translate:7px 0;rotate:.5deg}}',
+        '@keyframes acGalSoft{0%,100%{translate:0 0;scale:1}42%{translate:0 -10px;scale:1.02}72%{translate:0 -3px;scale:1.005}}',
         '#ac-gal-sprites .ac-gal-sprite.emote-jump{animation:acGalJump .45s cubic-bezier(.34,1.56,.64,1) both}',
         '#ac-gal-sprites .ac-gal-sprite.emote-sink{animation:acGalSink .7s ease-in-out both}',
         '#ac-gal-sprites .ac-gal-sprite.emote-shake{animation:acGalShake .35s ease-in-out both}',
+        '#ac-gal-sprites .ac-gal-sprite.emote-soft{animation:acGalSoft .8s ease-in-out both}',
         '#ac-gal-emo-badge{position:absolute;left:14px;top:64px;z-index:6;display:none;align-items:center;gap:5px;padding:5px 11px;border-radius:999px;background:rgba(15,23,42,.55);color:#e2e8f0;font-size:12px;line-height:1.4;border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 4px 16px rgba(0,0,0,.22);pointer-events:none;letter-spacing:.3px}',
         '#ac-gal-emo-badge.on{display:inline-flex}',
         '#ac-gal-emo-badge b{color:#7dd3fc;font-weight:600}',
@@ -5923,9 +5989,12 @@ function galOverlay() {
             '<div id="ac-gal-top"><b>Galgame 模式</b><span id="ac-gal-info" style="font-size:12px;color:#9fb3ad;margin-left:10px"></span><span class="sp"></span>' +
             '<button id="ac-gal-open-loom">🎛 织机</button>' +
             '<button id="ac-gal-charstate">📝 变化</button>' +
+            '<button id="ac-gal-cast">🎭 选人</button>' +
             '<button id="ac-gal-adjust">🎯 调整</button>' +
             '<button id="ac-gal-backlog-btn">📜 回想</button>' +
             '<button id="ac-gal-prev">◀ 上一条</button>' +
+            '<button id="ac-gal-reroll">🔄 重roll</button>' +
+            '<button id="ac-gal-diag">🩺 诊断</button>' +
             '<button id="ac-gal-stop" style="display:none;border-color:rgba(230,120,120,.7);color:#ffb4b4">■ 终止生成</button>' +
             '<button id="ac-gal-close">× 关闭</button></div>' +
             '<div id="ac-gal-main"><div id="ac-gal-box">' +
@@ -5954,9 +6023,16 @@ function galOverlay() {
         });
         ov.querySelector('#ac-gal-close').addEventListener('click', function (ev) { ev.stopPropagation(); galClose(); });
         ov.querySelector('#ac-gal-prev').addEventListener('click', function (ev) { ev.stopPropagation(); galPrev(); });
+        ov.querySelector('#ac-gal-reroll').addEventListener('click', function (ev) { ev.stopPropagation(); galManualReroll(); });
+        const _diagBtn = ov.querySelector('#ac-gal-diag');
+        if (_diagBtn) _diagBtn.addEventListener('click', function (ev) { ev.stopPropagation(); try { galDiagRender(); } catch (e) { /* ignore */ } });
         ov.querySelector('#ac-gal-charstate').addEventListener('click', function (ev) {
             ev.stopPropagation();
             galOpenCharState();
+        });
+        ov.querySelector('#ac-gal-cast').addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            galOpenCastPicker();
         });
         ov.querySelector('#ac-gal-charstate-close').addEventListener('click', function (ev) { ev.stopPropagation(); galCloseCharState(); });
         ov.querySelector('#ac-gal-adjust').addEventListener('click', function (ev) { ev.stopPropagation(); galToggleAdjust(); });
@@ -5980,7 +6056,9 @@ function galOverlay() {
                 if (!adj) return;
                 const s = settings();
                 s.vnSpriteX = Math.max(8, Math.min(92, adj.sx + (ev.clientX - adj.x0) / adj.w * 100));
-                s.vnSpriteY = Math.max(-15, Math.min(15, adj.sy + (ev.clientY - adj.y0) / adj.h * 100));
+                if (String(s.vnSpriteFit || 'contain') === 'uniform') {
+                    s.vnSpriteY = Math.max(-15, Math.min(15, adj.sy + (ev.clientY - adj.y0) / adj.h * 100));
+                }
                 s.vnSpritePos = 'custom';
                 galUpdateAdjustHint();
                 galLivePreview();
@@ -6118,7 +6196,7 @@ const GAL_EMO_MAP = [
     { zh: '佩服', en: 'admiration', re: /佩服|赞叹|仰慕|崇拜/ },
     { zh: '关心', en: 'caring', re: /关心|担心|心疼|关切/ },
     { zh: '疑惑', en: 'confusion', re: /疑惑|困惑|不解|茫然/ },
-    { zh: '好奇', en: 'curiosity', re: /好奇/ },
+    { zh: '好奇', en: 'curiosity', re: /好奇(?!怪)/ },
     { zh: '赞许', en: 'approval', re: /赞许|点头|认可|同意/ },
     { zh: '反对', en: 'disapproval', re: /不赞同|反对|不满/ },
     { zh: '厌恶', en: 'disgust', re: /厌恶|恶心|反感/ },
@@ -6187,19 +6265,69 @@ const GAL_SPRITE_FALLBACK = {
     indulgence: 'love', climax: 'excitement', afterglow: 'relief', exhaustion: 'disappointment',
 };
 // 情欲场景上下文（只有在这种语境里，才会启用「动情/媚/喘息/索求/失神/沉溺/高潮/余韵/虚脱/满足」专属立绘）
-const GAL_NSFW_CONTEXT_RE = /(喘|呻吟|娇喘|身体|体内|下体|下腹|腰|腿|胸|乳|肉|穴|精|淫|湿|敏感|子宫|顶|射|高潮|痉挛|爱液|蜜|臀|舌|唇|喉|肉棒|肉刃|性器|情欲|发情|动情|媚|骚|浪叫|体液|水声|噗嗤|抽插|抽送|交合|插|舔|含|吞|吮|吻)/;
+const GAL_NSFW_CONTEXT_RE = /(喘|呻吟|娇喘|身体|体内|下体|下腹|腰|腿|胸|乳|肉|穴|精|淫|湿|敏感|子宫|顶|射|高潮|痉挛|爱液|蜜|臀|舌|唇|喉|肉棒|肉刃|性器|情欲|发情|动情|媚|骚|浪叫|体液|水声|噗嗤|抽插|抽送|交合|插|舔|含|吞|吮|吻|失神|迷离|潮红|水润|眼白|唾液|大腿|交叠|吸附|泥泞)/;
+// 比 CONTEXT 更硬的身体/进入线索：有这些但没有任何具体表情时，至少给「动情」，绝不回平静
+const GAL_NSFW_STRONG_RE = /(探入|插入|指腹|指头|内壁|皱襞|括约肌|吸吮|裹住|收缩|水液|水声|水润|湿漉|湿透|爱液|淫水|高潮|痉挛|呻吟|娇喘|乳头|乳房|性器|肉棒|蜜穴|小穴|精液|白浊|发烫|过电|酥麻|酸胀)/;
 const GAL_NSFW_OVERRIDES = [
     { re: /高潮|绝顶|要去了|去了|痉挛|失控/, zh: '高潮', en: 'climax' },
     { re: /余韵|余波|余味|回味|缓过(?:来|劲)|慢慢(?:平复|缓过来)/, zh: '余韵', en: 'afterglow' },
+    // 「失神/迷离」比笼统的「无力」更具体：先判失神，避免露骨场景被归成虚脱/平静
+    { re: /失神|迷离|恍惚|大脑空白|眼神(?:涣散|迷离)|魂飞天外|失焦|眼白/, zh: '失神', en: 'daze' },
     { re: /虚脱|脱力|瘫软|浑身无力|没力气|一点力气/, zh: '虚脱', en: 'exhaustion' },
-    { re: /失神|恍惚|大脑空白|眼神涣散|魂飞天外|失焦/, zh: '失神', en: 'daze' },
     { re: /沉溺|沉沦|无法自拔|沉迷|沦陷/, zh: '沉溺', en: 'indulgence' },
     { re: /索求|要更多|还想要|求你了|不要停|给我更多|再来一次/, zh: '索求', en: 'begging' },
     { re: /喘息|娇喘|喘(?:着|息|气)|呼吸急促|上气不接下气/, zh: '喘息', en: 'panting' },
     { re: /媚|撩|勾引|骚|浪|娇媚|风情/, zh: '媚', en: 'flirt' },
-    { re: /动情|情动|情欲|燥热|发热|心跳加速|渴望|想要/, zh: '动情', en: 'arousal' },
+    { re: /动情|情动|情欲|燥热|发热|心跳加速|渴望|想要|潮红/, zh: '动情', en: 'arousal' },
     { re: /满足|餍足|喂饱|吃饱|舒服|安心/, zh: '满足', en: 'satisfaction' },
 ];
+// 真实小说里更常出现的「动作/生理/神态」触发词（与 Gemini 一起整理，避免只认“沉溺/索求”这类抽象词）
+const GAL_NATURAL_LEX = [
+    { en: 'neutral', w: 1.2, words: ['面无表情', '淡淡地', '语气平淡', '神色如常', '不咸不淡', '波澜不惊'] },
+    { en: 'joy', w: 2.0, words: ['弯起嘴角', '眉眼弯弯', '笑出声', '眼睛亮晶晶', '嘴角上扬', '眉飞色舞', '勾唇'] },
+    { en: 'love', w: 2.0, words: ['眼神柔和', '满眼都是', '温柔地注视', '目光缱绻', '心软得一塌糊涂', '怜爱'] },
+    { en: 'desire', w: 2.2, words: ['眼神幽深', '喉结滚动', '目光灼灼', '眸色变深', '呼吸一滞', '紧盯着', '眼底暗潮'] },
+    { en: 'embarrassment', w: 2.2, words: ['脸颊绯红', '耳根发烫', '无地自容', '支支吾吾', '别过脸', '眼神闪躲', '脚趾抠地', '羞恼', '脸色涨红'] },
+    { en: 'arousal', w: 2.8, words: ['浑身发烫', '双腿发软', '呼吸变重', '眼尾泛红', '身体微颤', '面色潮红', '手心出汗', '口干舌燥', '指腹', '指头', '探入', '挤入', '内壁', '皱襞', '括约肌', '吸吮', '收缩', '裹住', '水液', '水声', '水润', '湿漉', '温度偏高', '过电', '塌陷', '发麻', '酸胀'] },
+    { en: 'flirt', w: 2.8, words: ['媚眼如丝', '勾唇浅笑', '吐气如兰', '故意凑近', '手指画圈', '挑逗', '眨了眨单眼', '压低声音'] },
+    { en: 'panting', w: 2.8, words: ['大口喘气', '胸口剧烈起伏', '呼吸凌乱', '呼吸又急又乱', '喘息不止', '娇喘', '哈啊', '气息不稳', '微张着嘴'] },
+    { en: 'begging', w: 2.6, words: ['拽住衣角', '带着哭腔', '可怜巴巴', '求你', '不要了', '摇着头', '水汪汪地望着', '声音发颤'] },
+    { en: 'daze', w: 2.9, words: ['眼神涣散', '目光失焦', '呆呆地', '大脑一片空白', '瞳孔失焦', '神志不清', '喃喃自语', '反应迟钝'] },
+    { en: 'indulgence', w: 2.8, words: ['主动迎合', '搂紧脖子', '哼唧', '意乱情迷', '软在怀里', '食髓知味', '闭上眼享受', '半眯着眼', '顺从地贴', '贴在他肩窝', '舍不得'] },
+    { en: 'climax', w: 3.0, words: ['绷紧脚背', '仰起脖颈', '眼前白光', '失声尖叫', '浑身痉挛', '指甲掐入', '弓起腰', '脑海炸开'] },
+    { en: 'afterglow', w: 2.6, words: ['余韵', '胸口微喘', '睫毛湿润', '浑身酥软', '缓不过神', '脸颊酡红', '手指微颤', '余波'] },
+    { en: 'exhaustion', w: 2.6, words: ['瘫软如泥', '手指都抬不起', '眼皮打架', '汗湿重衣', '有气无力', '瘫倒', '昏昏欲睡', '体力透支'] },
+    { en: 'satisfaction', w: 2.3, words: ['心满意足', '长舒一口气', '懒洋洋', '惬意', '舔了舔唇', '眉眼舒展', '餍足', '伸了个懒腰'] },
+];
+const GAL_NSFW_LABELS = { arousal: 1, flirt: 1, panting: 1, begging: 1, daze: 1, indulgence: 1, climax: 1, afterglow: 1, exhaustion: 1, satisfaction: 1 };
+const GAL_NSFW_POOL = ['arousal', 'flirt', 'panting', 'begging', 'daze', 'indulgence', 'climax', 'afterglow', 'exhaustion', 'satisfaction'];
+const GAL_EMO_PHASE_BUCKETS = {
+    1: ['arousal', 'flirt', 'panting'],
+    2: ['panting', 'begging', 'indulgence', 'daze'],
+    3: ['climax', 'daze'],
+    4: ['afterglow', 'exhaustion', 'satisfaction'],
+};
+function galNaturalScores(text) {
+    const t = String(text || '');
+    const out = {};
+    const nsfwOk = GAL_NSFW_CONTEXT_RE.test(t) || GAL_NSFW_STRONG_RE.test(t);
+    for (const it of GAL_NATURAL_LEX) {
+        // 情欲词（指头/内壁/收缩…）只在情欲/强身体语境生效，避免日常“指头受伤”判成动情
+        if (GAL_NSFW_LABELS[it.en] && !nsfwOk) continue;
+        for (const w of it.words) {
+            let idx = 0, hits = 0;
+            while (w && (idx = t.indexOf(w, idx)) >= 0) { hits++; idx += w.length; }
+            if (hits) out[it.en] = (out[it.en] || 0) + hits * (it.w || 2);
+        }
+    }
+    return out;
+}
+function galNaturalBest(text) {
+    const sc = galNaturalScores(text);
+    let best = '', score = 0;
+    for (const k in sc) if (sc[k] > score) { best = k; score = sc[k]; }
+    return best ? { en: best, score: score } : null;
+}
 // 把旧 28 类情绪投影成用户 22 张立绘表情；在情欲语境下优先用专属表情
 function galProjectEmotion(emo, text) {
     try {
@@ -6211,6 +6339,26 @@ function galProjectEmotion(emo, text) {
             }
         }
         const oldEn = String((emo && emo.en) || 'neutral');
+        // 已经是 22 张新表情（显式标签/自然词）直接返回，避免再被旧 28 类投影成平静
+        if (GAL_PALETTE_BY_EN[oldEn]) {
+            const pp = GAL_PALETTE_BY_EN[oldEn];
+            return { zh: pp.zh, en: pp.en, motion: (emo && emo.motion) || '', src: src };
+        }
+        // 真实小说动作/生理线索：比抽象情绪词更常出现，命中后优先于旧 28 类
+        try {
+            const nat = galNaturalScores(t);
+            let best = '', bestScore = 0;
+            for (const k in nat) if (nat[k] > bestScore) { best = k; bestScore = nat[k]; }
+            if (best && best !== 'neutral' && (GAL_NSFW_LABELS[best] || oldEn === 'neutral')) {
+                const pp = GAL_PALETTE_BY_EN[best];
+                if (pp) return { zh: pp.zh, en: pp.en, motion: (emo && emo.motion) || '', src: src, nsfw: !!GAL_NSFW_LABELS[best] };
+            }
+        } catch (e) { /* ignore */ }
+        // 有明确身体/进入线索但没命中具体表情：至少给「动情」，不能回平静
+        if (t && GAL_NSFW_STRONG_RE.test(t)) {
+            const lp = GAL_PALETTE_BY_EN.arousal || GAL_PALETTE_BY_EN.neutral;
+            return { zh: lp.zh, en: lp.en, motion: (emo && emo.motion) || '', src: src, nsfw: true };
+        }
         const newEn = GAL_EMO_PROJECT[oldEn] || 'neutral';
         const p = GAL_PALETTE_BY_EN[newEn] || GAL_PALETTE_BY_EN.neutral;
         return { zh: p.zh, en: p.en, motion: (emo && emo.motion) || '', src: src };
@@ -6265,6 +6413,14 @@ function galSpriteEmotion(text) {
     // 2.5) 明确紧张/害怕词优先（发抖/颤同时命中 fear 和 nervousness 时按这里的明确词定）
     if (/(紧张|心跳加速|心跳|局促|手足无措)/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'nervousness') return { zh: m.zh, en: m.en }; }
     if (/(害怕|恐惧|惊恐|吓得|毛骨悚然)/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'fear') return { zh: m.zh, en: m.en }; }
+    // 2.7) 真实小说动作/生理线索优先于「呻吟+湿」这种粗粒度组合，避免余韵/喘息被吃成欲
+    try {
+        const natPre = galNaturalBest(t);
+        if (natPre && GAL_PALETTE_BY_EN[natPre.en] && natPre.score >= 2.0) {
+            const p = GAL_PALETTE_BY_EN[natPre.en];
+            return { zh: p.zh, en: p.en };
+        }
+    } catch (e) { /* ignore */ }
     // 3) 亲密/情欲场景优先识别（呻吟+身体/体液线索），避免被判成紧张或平静
     try {
         const intimate = /(咿|唔|嗯|啊|咕|啾|噜|哼|喘)/.test(t) && /(喉咙|吞|咽|含|吮|吸|舔|精|奶|乳|汁|湿|淫|骚|媚|热|烫|胀|欲|身体|腰|腿|胸|口)/.test(t);
@@ -6282,8 +6438,21 @@ function galSpriteEmotion(text) {
             if (hits > _bestScore) { _bestScore = hits; _best = { zh: m.zh, en: m.en }; }
         } catch (e) { /* ignore */ }
     }
-    if (_best) return _best;
-    // 4) 动作 / 神态 / 标点兜底（Gemini 建议：小说里大部分情绪藏在动作里）
+    if (_best) {
+        const nat = galNaturalBest(t);
+        if (nat && GAL_PALETTE_BY_EN[nat.en] && nat.score >= Math.max(2.0, _bestScore * 1.1)) {
+            const p = GAL_PALETTE_BY_EN[nat.en];
+            return { zh: p.zh, en: p.en };
+        }
+        return _best;
+    }
+    // 4) 真实小说动作/生理线索（比抽象情绪词更常见）
+    const natOnly = galNaturalBest(t);
+    if (natOnly && GAL_PALETTE_BY_EN[natOnly.en] && natOnly.score >= 2.0) {
+        const p = GAL_PALETTE_BY_EN[natOnly.en];
+        return { zh: p.zh, en: p.en };
+    }
+    // 5) 动作 / 神态 / 标点兜底（Gemini 建议：小说里大部分情绪藏在动作里）
     const lex = galActionEmotion(t);
     if (lex) return { zh: lex.zh, en: lex.en, motion: lex.motion };
     return { zh: '平静', en: 'neutral' };
@@ -6303,7 +6472,7 @@ const GAL_ACTION_LEX = [
     { re: /浓精|精液|奶水|乳汁|淫水|蜜液|黏液|淫|骚|媚|发情|求欢|勾引/, emo: 'desire', motion: 'none' },
     { re: /（?羞|脸红|耳根|难为情|羞耻|不好意思|别过脸|低头.{0,4}不敢/, emo: 'embarrassment', motion: 'sink' },
     { re: /松了口气|拍了拍胸口|还好|幸好|放心|释然|松了劲/, emo: 'relief', motion: 'sink' },
-    { re: /歪.{0,3}头|眨.{0,3}眼|打量|盯着|疑惑|不解|好奇|困惑|迷茫/, emo: 'curiosity', motion: 'none' },
+    { re: /歪.{0,3}头|眨.{0,3}眼|打量|盯着|疑惑|不解|好奇(?!怪)|困惑|迷茫/, emo: 'curiosity', motion: 'none' },
     { re: /温柔|轻抚|摸.{0,3}头|依偎|柔声|心疼|关心|担心|小心地/, emo: 'caring', motion: 'none' },
     { re: /怒|吼|滚|混蛋|岂有此理|拍桌|生气|恼火|咬牙|愤/, emo: 'anger', motion: 'shake' },
     { re: /泪|哭|哽咽|抽泣|鼻酸|伤心|难过|悲伤|悲痛|心碎|哀伤/, emo: 'grief', motion: 'sink' },
@@ -6337,21 +6506,166 @@ function galActionEmotion(text) {
     }
     if (best && bestScore > 0) return best;
     // 标点/句式兜底（完全没命中词汇时，也尽量不判 neutral）
-    if (/[?!！？]{1,2}/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'surprise') return { zh: m.zh, en: m.en, motion: 'jump' }; }
+    // 情欲段落里 ! ? ～ 非常常见，不能再用标点强行判惊/好奇/好笑
+    const _punOk = !GAL_NSFW_CONTEXT_RE.test(t);
+    if (_punOk && /[?!！？]{1,2}/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'surprise') return { zh: m.zh, en: m.en, motion: 'jump' }; }
     // 省略号本身不代表紧张，交给弱线索处理（0.22.1 去掉标点兜底）
-    if (/[？?]$/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'curiosity') return { zh: m.zh, en: m.en, motion: 'none' }; }
-    if (/[～~]+/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'amusement') return { zh: m.zh, en: m.en, motion: 'none' }; }
-    if (/[！!]$/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'excitement') return { zh: m.zh, en: m.en, motion: 'jump' }; }
+    if (_punOk && /[？?]$/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'curiosity') return { zh: m.zh, en: m.en, motion: 'none' }; }
+    if (_punOk && /[～~]+/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'amusement') return { zh: m.zh, en: m.en, motion: 'none' }; }
+    if (_punOk && /[！!]$/.test(t)) { for (const m of GAL_EMO_MAP) if (m.en === 'excitement') return { zh: m.zh, en: m.en, motion: 'jump' }; }
     return null;
 }
 // ── 立绘实时预览 / Galgame 内调整模式 / 立绘大小自动归一 ──
 function galLivePreview() {
+    try { galPanelPreview(); } catch (e) { /* ignore */ }
     try {
         clearTimeout(state._galPreviewTimer);
         state._galPreviewTimer = setTimeout(function () {
             try { if (state.gal && document.getElementById('ac-gal-overlay') && document.getElementById('ac-gal-overlay').classList.contains('on')) galRender(); } catch (e) { /* ignore */ }
         }, 90);
     } catch (e) { /* ignore */ }
+}
+// ── 面板内立绘实时预览（不打开 Galgame 也能看调整效果）──
+function galPreviewNames() {
+    const out = [];
+    const add = function (n) {
+        n = String(n || '').trim();
+        if (!n || out.indexOf(n) >= 0) return;
+        try { if (galIsNotPersonName(n)) return; } catch (e) { /* ignore */ }
+        out.push(n);
+    };
+    try {
+        const sc = assetScope();
+        Object.keys(sc.spriteMap || {}).forEach(add);
+        Object.keys(sc.spriteExpr || {}).forEach(add);
+    } catch (e) { /* ignore */ }
+    try { add(ctx.name2); } catch (e) { /* ignore */ }
+    try { (galNamePairs() || []).forEach(function (p) { add(p.name); }); } catch (e) { /* ignore */ }
+    return out.slice(0, 40);
+}
+let _galPreviewSeq = 0;
+function galPreviewInit(force) {
+    const sel = $('ac-sprite-preview-char');
+    const emoSel = $('ac-sprite-preview-emo');
+    if (!sel || !emoSel) return;
+    const names = galPreviewNames();
+    const prev = String(sel.value || '');
+    if (!sel._bound) {
+        sel._bound = true;
+        sel.addEventListener('change', galPanelPreview);
+    }
+    if (!sel._bound || force || !sel.options.length) {
+        sel.innerHTML = names.length
+            ? names.map(function (n) { return '<option value="' + esc(n) + '">' + esc(n) + '</option>'; }).join('')
+            : '<option value="">（没有可预览的角色）</option>';
+        if (prev && names.indexOf(prev) >= 0) sel.value = prev;
+        else {
+            let prefer = '';
+            try { prefer = String(ctx.name2 || ''); } catch (e) { /* ignore */ }
+            sel.value = names.indexOf(prefer) >= 0 ? prefer : (names[0] || '');
+        }
+    }
+    if (!emoSel._bound) {
+        emoSel._bound = true;
+        emoSel.innerHTML = '<option value="neutral">平静（neutral）</option>' +
+            GAL_PALETTE.filter(function (m) { return m.en !== 'neutral'; }).map(function (m) {
+                return '<option value="' + esc(m.en) + '">' + esc(m.zh) + '（' + esc(m.en) + '）</option>';
+            }).join('');
+        emoSel.addEventListener('change', galPanelPreview);
+    }
+    if (!emoSel.value) emoSel.value = 'neutral';
+    galPanelPreview();
+}
+function galSyncFitYDisabled() {
+    try {
+        const y = $('ac-sprite-y');
+        if (!y) return;
+        const dis = String(settings().vnSpriteFit || 'contain') !== 'uniform';
+        y.disabled = dis;
+        const lab = y.closest ? y.closest('label') : null;
+        if (lab) lab.style.opacity = dis ? '.45' : '1';
+        if (dis) y.title = '完整显示模式已忽略上下偏移（防止人物出框）；切到统一身高后可调';
+    } catch (e) { /* ignore */ }
+}
+function galPanelPreview() {
+    const stage = $('ac-sprite-preview-stage');
+    const img = $('ac-sprite-preview-img');
+    const empty = $('ac-sprite-preview-empty');
+    if (!stage || !img) return;
+    const sel = $('ac-sprite-preview-char');
+    const emoSel = $('ac-sprite-preview-emo');
+    const name = String((sel && sel.value) || '');
+    if (!name) {
+        img.style.display = 'none';
+        if (empty) { empty.style.display = 'flex'; empty.textContent = '选择角色查看预览'; }
+        return;
+    }
+    const en = String((emoSel && emoSel.value) || 'neutral');
+    let label = '平静', pzh = '平静';
+    try {
+        const p = GAL_PALETTE.find(function (m) { return m.en === en; });
+        if (p) { pzh = p.zh; label = p.zh; }
+    } catch (e) { /* ignore */ }
+    const seq = ++_galPreviewSeq;
+    Promise.resolve(galResolveSprite(name, { zh: pzh, en: en })).then(function (hit) {
+        if (seq !== _galPreviewSeq) return;
+        if (!hit || !hit.url) {
+            img.style.display = 'none';
+            if (empty) { empty.style.display = 'flex'; empty.textContent = '「' + name + ' / ' + label + '」没有可用立绘'; }
+            return;
+        }
+        if (img.getAttribute('src') !== hit.url) img.setAttribute('src', hit.url);
+        img.style.display = 'block';
+        if (empty) empty.style.display = 'none';
+        const s = (function () { try { return settings(); } catch (e) { return {}; } })();
+        const h = Math.max(90, Math.min(200, Number(s.vnSpriteSize) || 132));
+        const x = Math.max(8, Math.min(92, Number(s.vnSpriteX) === undefined ? 68 : Number(s.vnSpriteX)));
+        const dy = Math.max(-15, Math.min(15, Number(s.vnSpriteY) || 0));
+        const fit = String(s.vnSpriteFit || 'contain') !== 'uniform';
+        img.style.left = x + '%';
+        img.style.transform = fit ? 'translateX(-50%)' : ('translateX(-50%) translateY(' + dy + '%)');
+        img.style.transformOrigin = '';
+        if (fit) {
+            const fitH = Math.min(88, Math.max(54, h * 0.67));
+            const capW = Math.max(24, Math.min(88, 2 * Math.min(x, 100 - x) - 4));
+            const fitW = Math.min(capW, Math.min(88, Math.max(36, h * 0.42)));
+            img.style.height = fitH + '%';
+            img.style.width = fitW + '%';
+            img.style.maxWidth = 'none';
+            img.style.maxHeight = 'none';
+            img.style.bottom = '0';
+            img.style.objectFit = 'contain';
+            img.style.objectPosition = 'bottom center';
+            img.style.scale = '';
+            try {
+                galSpriteIsLandscape(hit.url).then(function (wide) {
+                    if (seq !== _galPreviewSeq) return;
+                    if (wide) {
+                        img.style.top = '50%';
+                        img.style.bottom = 'auto';
+                        img.style.transform = 'translate(-50%,-50%)';
+                        img.style.objectPosition = 'center';
+                    } else {
+                        img.style.top = 'auto';
+                        img.style.bottom = '0';
+                        img.style.transform = 'translateX(-50%)';
+                        img.style.objectPosition = 'bottom center';
+                    }
+                });
+            } catch (e) { /* ignore */ }
+        } else {
+            const sink = Math.round(Math.max(8, Math.min(110, (h - 84) * 0.92)));
+            img.style.top = 'auto';
+            img.style.height = h + '%';
+            img.style.width = 'auto';
+            img.style.maxWidth = (h >= 190 ? 88 : (h >= 150 ? 74 : 56)) + '%';
+            img.style.maxHeight = 'none';
+            img.style.bottom = (-sink) + '%';
+            img.style.objectFit = 'contain';
+            img.style.objectPosition = 'bottom center';
+            try { galApplySpriteNorm(img, hit.url); } catch (e) { /* ignore */ }
+        }
+    }).catch(function () { /* ignore */ });
 }
 function galUpdateAdjustHint() {
     try {
@@ -6414,16 +6728,24 @@ function galSpriteNormFromImage(url) {
                 cx.clearRect(0, 0, cw, ch);
                 cx.drawImage(im, 0, 0, cw, ch);
                 const data = cx.getImageData(0, 0, cw, ch).data;
-                let top = -1, bottom = -1;
+                let top = -1, bottom = -1, left = cw, right = -1;
                 for (let y = 0; y < ch; y++) {
                     let has = false;
                     for (let x = 0; x < cw; x++) {
-                        if (data[(y * cw + x) * 4 + 3] > 16) { has = true; break; }
+                        if (data[(y * cw + x) * 4 + 3] > 16) {
+                            has = true;
+                            if (x < left) left = x;
+                            if (x > right) right = x;
+                        }
                     }
                     if (has) { if (top < 0) top = y; bottom = y; }
                 }
-                if (top < 0 || bottom <= top) { _galSpriteNormCache[u] = null; resolve(null); return; }
-                const ratio = { top: top / ch, bottom: (bottom + 1) / ch, h: (bottom + 1 - top) / ch };
+                if (top < 0 || bottom <= top || right < left) { _galSpriteNormCache[u] = null; resolve(null); return; }
+                const ratio = {
+                    top: top / ch, bottom: (bottom + 1) / ch, h: (bottom + 1 - top) / ch,
+                    left: left / cw, right: (right + 1) / cw, w: (right + 1 - left) / cw,
+                    aw: W, ah: H,
+                };
                 _galSpriteNormCache[u] = ratio;
                 resolve(ratio);
             } catch (e) { _galSpriteNormCache[u] = null; resolve(null); }
@@ -6435,6 +6757,12 @@ function galSpriteNormFromImage(url) {
 function galApplySpriteNorm(img, url) {
     try {
         if (!img) return;
+        // 完整显示模式：由 CSS 的 contain 画框负责，不再按人物高度放大（放大正是站姿头被裁的原因）
+        if (String(settings().vnSpriteFit || 'contain') !== 'uniform') {
+            img.style.scale = '';
+            img.style.transformOrigin = '';
+            return;
+        }
         if (settings().vnUniformSprite === false) { img.style.scale = ''; img.style.transformOrigin = ''; return; }
         galSpriteNormFromImage(url).then(function (ratio) {
             try {
@@ -6449,63 +6777,31 @@ function galApplySpriteNorm(img, url) {
     } catch (e) { /* ignore */ }
 }
 
-// ── AI 表情识别（像官方 expressions 一样按内容判情绪）：异步、带缓存、不阻塞显示 ──
-const _emoAiCache = {};
-let _emoAiTimer = null;
-function galEmotionAi(text) {
-    const t = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-    if (!t) return Promise.resolve(null);
-    const key = t.slice(0, 120);
-    if (Object.prototype.hasOwnProperty.call(_emoAiCache, key)) return Promise.resolve(_emoAiCache[key]);
-    const labels = GAL_PALETTE.map(function (m) { return m.en; });
-    const quotes = (t.match(/[“"]([^”"]{2,120})[”"]/g) || []).join(' ');
-    const sample = (quotes ? quotes : t).slice(0, 240);
-    const prompt = '只输出一个标签，不要标点、不要解释。判断下面这段角色台词对应的情绪，从这些标签里选最接近的一个（中英文均可；除非真的完全平淡，否则不要选 neutral）：' + GAL_PALETTE.map(function (m) { return m.zh + '(' + m.en + ')'; }).join('、') + '。\n台词：' + sample;
-    return callLLM(prompt, { maxTokens: 400, timeout: 30 }).then(function (raw) {
-        const text = String(raw || '');
-        // 1) 英文标签（优先取整词）
-        const words = text.toLowerCase().match(/[a-z]{3,20}/g) || [];
-        let hit = null;
-        for (const w of words) { if (labels.indexOf(w) >= 0) { hit = w; break; } }
-        if (hit) {
-            const p0 = galProjectLabel(hit);
-            if (p0) { _emoAiCache[key] = { zh: p0.zh, en: p0.en }; return _emoAiCache[key]; }
-        }
-        // 2) 中文标签（有些模型会回中文）
-        for (const p0 of GAL_PALETTE) {
-            if (text.indexOf(p0.zh) >= 0) { _emoAiCache[key] = { zh: p0.zh, en: p0.en }; return _emoAiCache[key]; }
-        }
-        if (/neutral|平静|无表情|平淡/i.test(text)) {
-            // AI 判成平淡时，如果关键词能读出情绪就优先关键词（避免表情变化太少）
-            const kw = galProjectEmotion(galSpriteEmotion(t), t);
-            if (kw && kw.en && kw.en !== 'neutral') { _emoAiCache[key] = kw; return kw; }
-            _emoAiCache[key] = { zh: '平静', en: 'neutral' };
-            return _emoAiCache[key];
-        }
-        console.debug('[命运织机] AI 表情识别结果无法解析：', text.slice(0, 80));
-        _emoAiCache[key] = null;
-        return null;
-    }).catch(function (e) { console.debug('[命运织机] AI 表情识别失败：', String(e && e.message || e).slice(0, 120)); _emoAiCache[key] = null; return null; });
+// 宽幅/横躺立绘检测：按透明边裁剪后的实际人物宽高比判断
+const _galSpriteLandscapeCache = {};
+function galSpriteIsLandscape(url) {
+    const u = String(url || '');
+    if (!u) return Promise.resolve(false);
+    if (Object.prototype.hasOwnProperty.call(_galSpriteLandscapeCache, u)) return Promise.resolve(_galSpriteLandscapeCache[u]);
+    return galSpriteNormFromImage(u).then(function (ratio) {
+        let wide = false;
+        try {
+            if (ratio && ratio.w > 0 && ratio.h > 0) {
+                wide = (ratio.w * (ratio.aw || 1)) / (ratio.h * (ratio.ah || 1)) > 1.15;
+            }
+        } catch (e) { /* ignore */ }
+        _galSpriteLandscapeCache[u] = wide;
+        return wide;
+    }).catch(function () { _galSpriteLandscapeCache[u] = false; return false; });
 }
-function galEmotionAiUpgrade(speaker, segText, idx) {
-    try {
-        if (String(settings().vnEmotionMode || 'ai') !== 'ai') return;
-        if (!speaker) return;
-        if (_emoAiTimer) clearTimeout(_emoAiTimer);
-        const _sp = String(speaker), _tx = String(segText || ''), _i = Number(idx) || 0;
-        _emoAiTimer = setTimeout(function () {
-            galEmotionAi(_tx).then(function (emo) {
-                try {
-                    const st = state.gal;
-                    if (!emo || !st || st.i !== _i) return;
-                    if (!st.segs || String(st.segs[_i] || '') !== _tx) return;
-                    galUpdateSprite(_sp, _tx, false, emo);
-                } catch (e) { /* ignore */ }
-            }).catch(function () { /* ignore */ });
-        }, 450);
-    } catch (e) { /* ignore */ }
+function galApplySpriteLandscape(img, url) {
+    if (!img) return;
+    return galSpriteIsLandscape(url).then(function (wide) {
+        try { if (!url || img.getAttribute('src') === url) img.classList.toggle('landscape', !!wide); } catch (e) { /* ignore */ }
+    }).catch(function () { /* ignore */ });
 }
 
+// （旧版逐段 AI 表情识别已移除：现在由段尾 <!--stage--> 标记决定）
 
 // ═══════════════════════════════════════════════════════════
 // 表情时间轴（v0.12.0）：整条消息一次 AI → 逐句情绪；打字机按句切表情
@@ -6691,6 +6987,11 @@ function galBeatEmoLocal(text, seenNeutral) {
     if (/[！!]/.test(t)) { add('excitement', 1.2); add('surprise', 0.8); add('realization', 0.4); }
     if (/(我们|一起|明天|以后|接下来)/.test(t)) { add('optimism', 1.2); add('caring', 0.5); add('joy', 0.5); }
     if (/……|\.\.\./.test(t)) { add('neutral', 0.8); add('nervousness', 0.4); add('sadness', 0.3); }
+    // 真实小说动作/生理线索（自然语言词表）
+    try {
+        const natB = galNaturalScores(t);
+        for (const k in natB) add(k, natB[k]);
+    } catch (e) { /* ignore */ }
     const keys = Object.keys(scores).filter(function (k) { return scores[k] > 0; });
     const maxScore = keys.reduce(function (m, k) { return Math.max(m, scores[k]); }, 0);
     // 状态机惯性：极短/无线索台词继承上一拍情绪（避免突然变木头人）
@@ -6739,8 +7040,11 @@ function galEnsureTimeline(st, speakers) {
             tl.byIdx[i] = { plain: plain, plainLen: plain.length, beats: beats, locals: locals, speaker: spk };
         }
         st.emoTimeline = tl;
-        // 后台：整条消息一次 AI 标时间轴
-        if (String((function () { try { return settings().vnEmotionMode || 'ai'; } catch (e) { return 'ai'; } })()) === 'ai') {
+        try { galBuildEmoStates(tl, st); } catch (e) { /* ignore */ }
+        // 后台：逐句 AI 时间轴（整段模式改用「整段语义判表情」，避免双重调用和单句 neutral 干扰）
+        const _emoMode = (function () { try { return settings().vnEmotionMode || 'ai'; } catch (e) { return 'ai'; } })();
+        const _emoScope = (function () { try { return settings().vnEmoScope || 'segment'; } catch (e) { return 'segment'; } })();
+        if (_emoMode === 'ai' && _emoScope !== 'segment') {
             const entries = [];
             for (const i in tl.byIdx) {
                 const info = tl.byIdx[i];
@@ -6833,6 +7137,7 @@ function galFetchEmoTimeline(entries, cacheKey) {
             '导演铁律：',
             '1. 严禁滥用 平静(neutral)/欲(desire)：本批 平静 不超过 15%；调戏/坏笑/逗弄 -> 笑(joy) 或 得意(pride)；终于完成/松口气 -> 满足(satisfaction)；盘算明天/约定以后 -> 动情(arousal)；傲娇/被夸奖 -> 羞(embarrassment)；鄙视/嫌弃 -> 烦(annoyance)；自责/落空 -> 悲(sadness)；恍然大悟 -> 惊(surprise)。',
             '2. 纯环境描写、睡着、无情绪动作（例如「他睡着了」「走进房间」）-> 必须 平静(neutral)，绝不可乱贴 怕/悲/怒。',
+            '2b. 情欲/露骨旁白绝不能标 平静：出现 失神/迷离/潮红/无力/喘息/唾液/体内/水声/大腿交叠 等描写时，从 失神/沉溺/动情/媚/喘息/虚脱/余韵/高潮/满足 里选最接近的；只有纯环境描写才给 平静。',
             '3. 本批尽量使用 ≥6 种不同标签，同一标签不能连续超过 2 句；动作/神态也要推断角色脸上的表情。情欲场景可用 动情/媚/喘息/索求/失神/沉溺/高潮/余韵/虚脱/满足。',
             '4. 情绪强烈时给动作标记 m：jump(雀跃/惊吓) / sink(失落/害羞低头) / shake(发抖/愤怒)，否则 none。',
             '输入格式：每行 = id|说话人|句子（带中文引号的是台词，优先按台词判）。',
@@ -6913,12 +7218,16 @@ function galSegmentCandidates(tl, segIdx) {
     const info = tl && tl.byIdx && tl.byIdx[segIdx];
     if (!info) return [];
     const dlg = galSegmentDialogueInfo(info);
+    const isSegNsfw = GAL_NSFW_CONTEXT_RE.test(String(info.plain || ''));
     const cand = {};
     for (let bi = 0; bi < info.beats.length; bi++) {
         const text = String(info.beats[bi].text || '');
         const isQuoteBeat = /[“"「『”"」』]/.test(text);
+        const isNsfwBeat = GAL_NSFW_CONTEXT_RE.test(text);
         let beatWeight = 1.0;
         if (dlg.hasDialogue) beatWeight *= (dlg.dialogueOnly || isQuoteBeat) ? 2.5 : 0.3;
+        // 旁白里的身体/情欲描写是强信息：不能因为“不是台词”被压到 0.3
+        if (!isQuoteBeat && isNsfwBeat) beatWeight *= 2.2;
         const progress = (bi + 1) / info.beats.length;
         beatWeight *= 0.7 + 0.6 * progress * progress;
         const beatScores = {};
@@ -6927,8 +7236,15 @@ function galSegmentCandidates(tl, segIdx) {
         const id = 's' + segIdx + '_b' + bi;
         if (tl.emoAi && tl.emoAi[id] && tl.emoAi[id].en) {
             const a = tl.emoAi[id];
-            const ap = galProjectEmotion({ zh: a.zh, en: a.en }, text);
-            beatScores[ap.en] = (beatScores[ap.en] || 0) + 4.5 * (Number(a.conf) || 0.8);
+            const aiIsNeutral = /neutral|平静/i.test(String(a.en || '') + ' ' + String(a.zh || ''));
+            // AI 的 neutral 大多表示“没看懂/不敢判”，不能再用 4.5 的统治级权重；
+            // 情欲段里直接丢掉 AI neutral，让本地情欲 override 决定。
+            let aiWeight = 4.5 * (Number(a.conf) || 0.8);
+            if (aiIsNeutral) aiWeight = isSegNsfw ? 0 : 0.6;
+            if (aiWeight > 0) {
+                const ap = galProjectEmotion({ zh: a.zh, en: a.en }, text);
+                beatScores[ap.en] = (beatScores[ap.en] || 0) + aiWeight;
+            }
         }
         let maxB = 0;
         for (const k in beatScores) maxB = Math.max(maxB, beatScores[k]);
@@ -6937,13 +7253,30 @@ function galSegmentCandidates(tl, segIdx) {
             cand[k] = (cand[k] || 0) + (beatScores[k] / maxB) * beatWeight * (GAL_AROUSAL_WEIGHT[k] || 1.0);
         }
     }
+    // 整段情欲语境：强制把最具体的情欲 override 拉成强候选，避免 AI neutral/旁白权重把它稀释掉
+    if (isSegNsfw) {
+        try {
+            const forced = galProjectEmotion({ zh: '平静', en: 'neutral' }, String(info.plain || ''));
+            if (forced && forced.en && forced.en !== 'neutral') {
+                const curMax = Object.keys(cand).reduce(function (m, k) { return Math.max(m, cand[k] || 0); }, 0);
+                cand[forced.en] = Math.max(cand[forced.en] || 0, curMax * 1.1, 8.0);
+            }
+        } catch (e) { /* ignore */ }
+    }
     const hasNonNeutral = Object.keys(cand).some(function (k) { return k !== 'neutral'; });
     if (hasNonNeutral) delete cand.neutral;
     let list = Object.keys(cand).filter(function (k) { return cand[k] > 0; }).sort(function (a, b) { return cand[b] - cand[a]; });
-    if (!list.length) return [];
+    // 兜底：本地/AI 都没给出候选（或只剩 neutral）时，按整段文本强制做一次情欲/动作投影
+    if (!list.length || (list.length === 1 && list[0] === 'neutral')) {
+        try {
+            const fb = galProjectEmotion({ zh: '平静', en: 'neutral' }, String(info.plain || ''));
+            if (fb && fb.en && fb.en !== 'neutral') return [[fb.en, 8.0]];
+        } catch (e) { /* ignore */ }
+        if (!list.length) return [];
+    }
     const maxC = cand[list[0]];
-    // 只保留「分数足够接近最高分」的前 5 个候选，避免把不相关情绪放进随机池
-    list = list.filter(function (k) { return cand[k] >= maxC * 0.5; }).slice(0, 5);
+    // 只保留「分数足够接近最高分」的候选；情欲段最多 3 个，避免随机抽到不相干的普通表情
+    list = list.filter(function (k) { return cand[k] >= maxC * (isSegNsfw ? 0.6 : 0.5); }).slice(0, isSegNsfw ? 3 : 5);
     return list.map(function (k) { return [k, cand[k]]; });
 }
 const _galSegPickCache = {};
@@ -6970,8 +7303,344 @@ function galSegmentEmotionWeighted(tl, segIdx) {
     } catch (e) { return { zh: '平静', en: 'neutral' }; }
 }
 // 候选随机：按「稀有度」加权抽一个，同一段（同一条消息同一个 seg）结果稳定
+function galEmoAdvanceState(text, prev) {
+    const t = String(text || '');
+    const p = prev || {};
+    let M = Number(p.M) || 0;
+    let I = Number(p.I) || 0;
+    let post = Math.max(0, Number(p.post) || 0);
+    let phase = Number(p.phase) || 0;
+    let p1 = Math.max(0, Number(p.p1) || 0);
+    const explicit = Math.min(3, (t.match(new RegExp(GAL_NSFW_STRONG_RE.source, 'g')) || []).length);
+    const sensory = Math.min(5, (t.match(new RegExp(GAL_NSFW_CONTEXT_RE.source, 'g')) || []).length);
+    const climax = /(高潮|绝顶|痉挛|失控|要去了|去了|脑海.{0,3}空白|眼前.{0,3}白光)/.test(t);
+    const _daily = /(早饭|早餐|午饭|晚饭|吃饭|餐桌|厨房|客厅|上班|上课|出门|喝牛奶|吃粥|碗|筷子)/.test(t);
+    // 明确进入日常场景（无强身体线索、无高潮）时，强制退出情欲状态，避免早餐/闲聊还挂在高潮
+    const dailyBreak = _daily && !explicit && !climax;
+    const hardBreak = dailyBreak || /(次日|第二天|翌日|清晨|天亮|走出|离开(?:房间|这里)|穿好衣服|来到(?:客厅|教室|公司|学校)|回到(?:家|房间))/.test(t);
+    if (hardBreak) { M = 0; I = 0; post = 0; phase = 0; p1 = 0; }
+    if (!hardBreak) {
+        M = Math.max(0, Math.min(1, M * 0.75 + Math.min(1, explicit) * 0.6 + Math.min(1, sensory) * 0.25));
+        if (!explicit && !sensory) M *= 0.9;
+    }
+    const nsfw = M >= (p.nsfw ? 0.30 : 0.45) || explicit > 0 || climax;
+    if (!nsfw) {
+        phase = 0; p1 = 0;
+        I = Math.max(0, I * 0.65);
+    } else if (climax) {
+        phase = 3; post = 2; I = Math.max(I, 0.9);
+    } else if (post > 0) {
+        phase = 4; post = Math.max(0, post - 1); I = Math.max(0.3, I * 0.9);
+    } else {
+        const dI = Math.min(0.35, explicit * 0.2 + sensory * 0.06);
+        I = Math.max(0, Math.min(1, I * 0.75 + dI));
+        if (phase === 1) {
+            p1 += 1;
+            if (I < 0.45 || p1 < 2) phase = 1;
+            else { phase = 2; p1 = 0; }
+        } else if (I < 0.45) {
+            phase = 1; p1 = 1;
+        } else if (I < 0.8) {
+            phase = 2; p1 = 0;
+        } else {
+            phase = 3; post = 1; p1 = 0;
+        }
+    }
+    return { M: M, I: I, post: post, phase: phase, nsfw: nsfw, p1: p1 };
+}
+function galBuildEmoStates(tl, st) {
+    try {
+        if (!tl || !tl.byIdx || tl.emoStates) return;
+        const keys = Object.keys(tl.byIdx).map(Number).sort(function (a, b) { return a - b; });
+        let carry = (st && st.emoCarry) || { M: 0, I: 0, post: 0, phase: 0, nsfw: false, p1: 0 };
+        const states = {};
+        for (const i of keys) {
+            const info = tl.byIdx[i];
+            const s = galEmoAdvanceState(info && info.plain, carry);
+            states[i] = s;
+            carry = s;
+        }
+        tl.emoStates = states;
+        if (st) st.emoCarry = carry;
+    } catch (e) { /* ignore */ }
+}
+function galSegmentTarget(tl, segIdx, st) {
+    try {
+        const info = tl && tl.byIdx && tl.byIdx[segIdx];
+        const text = String((info && info.plain) || (st && st.segs && st.segs[segIdx]) || '');
+        const cast = [];
+        const addName = function (n) { n = String(n || '').trim(); if (n && n !== '旁白' && n !== '你' && cast.indexOf(n) < 0) cast.push(n); };
+        try { (st.sceneCast || []).forEach(addName); } catch (e) { /* ignore */ }
+        try { (st.spriteCast || []).forEach(addName); } catch (e) { /* ignore */ }
+        addName(info && info.speaker);
+        addName(st && st.lastSpeaker);
+        // 从整段聊天里已有的【角色】标签补全候选名单，避免 sceneCast 漏掉小满
+        try {
+            const _all = Array.isArray(st && st.segs) ? st.segs : [];
+            for (const _s of _all) {
+                const _re = /【\s*(?:内心[-－—]?\s*)?([^】\n]{1,16}?)\s*】/g;
+                let _m;
+                while ((_m = _re.exec(String(_s || '')))) addName(_m[1]);
+            }
+        } catch (eCast) { /* ignore */ }
+        // 显式【角色】：“台词”段：说话人优先，不允许被 AI 的旁白 target 覆盖
+        try {
+            const _innerM = text.match(/(?:内心|心声)[-－—]?\s*([\u4e00-\u9fa5]{1,4})/);
+            if (_innerM) {
+                const _innerName = String(_innerM[1] || '').trim();
+                if (_innerName && cast.indexOf(_innerName) >= 0) { if (st) st.emoFocusChar = _innerName; return _innerName; }
+            }
+        } catch (eI) { /* ignore */ }
+        try {
+            const _tagM = text.match(/^\s*【\s*([^】\n]{1,16}?)\s*】\s*[：:]/);
+            if (_tagM) {
+                const _tag = String(_tagM[1] || '').trim();
+                if (_tag && cast.indexOf(_tag) >= 0) { if (st) st.emoFocusChar = _tag; return _tag; }
+            }
+        } catch (eT) { /* ignore */ }
+        // 句首主体优先：这段一开头就在写谁，立绘就先用谁
+        // 例：「这句话钻进角色甲耳中的瞬间……」后面才提到小满，不应判成小满
+        try {
+            const _head = text.slice(0, 20);
+            for (const name of cast) {
+                const p = _head.indexOf(name);
+                if (p >= 0 && p <= 6) { if (st) st.emoFocusChar = name; return name; }
+            }
+        } catch (eH) { /* ignore */ }
+        const triggerRe = new RegExp('(?:' + GAL_NSFW_STRONG_RE.source + '|' + GAL_NSFW_CONTEXT_RE.source + '|脸红|失神|余韵|虚脱|沉溺|高潮|索求|喘息|媚|动情)', 'g');
+        let best = '', bestDist = Infinity;
+        const clauses = text.split(/[，。；！？,;!?]/);
+        for (const clause of clauses) {
+            const trig = clause.search(triggerRe);
+            if (trig < 0) continue;
+            const _clauseStrong = GAL_NSFW_STRONG_RE.test(clause);
+            for (const name of cast) {
+                const pos = clause.indexOf(name);
+                if (pos < 0) continue;
+                let dist = pos <= trig ? trig - pos : pos - trig;
+                // 动作/身体触发词前面的人通常是主体；后面的名字多半是“对谁说道/看着谁”，重罚
+                if (pos > trig) dist += 12;
+                // 强身体线索所在的小句优先于后面“乳香/发烫”这类环境小句
+                if (!_clauseStrong) dist += 100;
+                // 感知动词后的名字通常是“被看的对象”，优先一点
+                if (/看着|望着|见|发现|听见|瞧见/.test(clause.slice(0, Math.max(0, trig)))) dist += 0.5;
+                if (dist < bestDist) { bestDist = dist; best = name; }
+            }
+        }
+        if (!best) {
+            // 整段没有小句触发词：找离任何触发词最近的名字
+            const trig = text.search(triggerRe);
+            if (trig >= 0) {
+                for (const name of cast) {
+                    const pos = text.indexOf(name);
+                    if (pos < 0) continue;
+                    const dist = Math.abs(pos - trig);
+                    if (dist < bestDist) { bestDist = dist; best = name; }
+                }
+            }
+        }
+        if (!best) {
+            // 本地找不到名字（零指代）时才用 AI target；本地有明确身体主体时优先本地，避免把“对角色甲说道”判成角色甲
+            try {
+                const aiT = tl && tl.segTarget && tl.segTarget[segIdx];
+                if (aiT && cast.indexOf(aiT) >= 0) best = aiT;
+            } catch (eA) { /* ignore */ }
+        }
+        if (!best) {
+            const focus = String((st && st.emoFocusChar) || '');
+            if (focus && cast.indexOf(focus) >= 0) best = focus;
+        }
+        if (!best) best = String((info && info.speaker) || (st && st.lastSpeaker) || '');
+        if (best && st) st.emoFocusChar = best;
+        return best;
+    } catch (e) {
+        try { return String((tl && tl.byIdx && tl.byIdx[segIdx] && tl.byIdx[segIdx].speaker) || (st && st.lastSpeaker) || ''); } catch (e2) { return ''; }
+    }
+}
+function galPhaseEmotion(tl, segIdx, st) {
+    try {
+        const mode = String((function () { try { return settings().vnNsfwFair || 'phase'; } catch (e) { return 'phase'; } })());
+        if (mode !== 'phase') return null;
+        galBuildEmoStates(tl, st);
+        const state = tl.emoStates && tl.emoStates[segIdx];
+        if (!state || !state.nsfw) return null;
+        // 文本语义明确时优先于阶段桶：写「坏笑/戏谑」就不该因为处在高潮阶段显示「高潮」
+        const _aiEarly = tl.segAi && tl.segAi[segIdx];
+        if (_aiEarly && _aiEarly.en && _aiEarly.en !== 'neutral') {
+            if (st._aiRepeatSeg !== segIdx) {
+                st._aiRepeatSeg = segIdx;
+                if (st._aiEmoLast === _aiEarly.en) st._aiRepeat = (Number(st._aiRepeat) || 0) + 1;
+                else { st._aiEmoLast = _aiEarly.en; st._aiRepeat = 0; }
+            }
+            const _conf = Number(_aiEarly.conf == null ? 0.8 : _aiEarly.conf) - 0.2 * (Number(st._aiRepeat) || 0);
+            if (_conf >= 0.5) {
+                const _pe = GAL_PALETTE_BY_EN[_aiEarly.en];
+                if (_pe) return { zh: _pe.zh, en: _pe.en, motion: '', src: 'ai-seg' };
+            }
+        }
+        tl.emoPick = tl.emoPick || {};
+        if (tl.emoPick[segIdx]) return tl.emoPick[segIdx];
+        let allowed = (GAL_EMO_PHASE_BUCKETS[state.phase] || GAL_NSFW_POOL).slice();
+        // 阶段交界重叠：允许相邻桶一起竞争，避免阈值抖动
+        const I = Number(state.I) || 0;
+        if (state.phase === 1 && I > 0.37) allowed = allowed.concat(GAL_EMO_PHASE_BUCKETS[2]);
+        if (state.phase === 2 && (I < 0.53 || I > 0.72)) allowed = allowed.concat(I < 0.53 ? GAL_EMO_PHASE_BUCKETS[1] : GAL_EMO_PHASE_BUCKETS[3]);
+        allowed = Array.from(new Set(allowed)).filter(function (k) { return !!GAL_PALETTE_BY_EN[k]; });
+        const aiSeg = tl.segAi && tl.segAi[segIdx];
+        const aiAllowed = aiSeg && aiSeg.en && allowed.indexOf(aiSeg.en) >= 0 ? aiSeg.en : '';
+        let localAllowed = '';
+        try {
+            const _segText = String((tl.byIdx && tl.byIdx[segIdx] && tl.byIdx[segIdx].plain) || '');
+            const _le = galProjectEmotion(galSpriteEmotion(_segText), _segText);
+            if (_le && _le.en && allowed.indexOf(_le.en) >= 0) localAllowed = _le.en;
+        } catch (eL) { /* ignore */ }
+        st.emoHunger = st.emoHunger || {};
+        st.emoCounts = st.emoCounts || {};
+        const counts = st.emoCounts;
+        const total = allowed.reduce(function (a, k) { return a + (Number(counts[k]) || 0); }, 0) + 1e-5;
+        const lastLabel = String(st.emoLastLabel || '');
+        const lastSeg = Number(st.emoLastSeg);
+        const scores = [];
+        for (const k of allowed) {
+            const hunger = Math.max(0, Number(st.emoHunger[k]) || 0);
+            let sc = (k === aiAllowed ? 2.0 : 0) + (k === localAllowed ? 1.2 : 0) + 1.2 * Math.log(1 + hunger) - 1.5 * ((Number(counts[k]) || 0) / total);
+            if (k === lastLabel) {
+                const d = Number.isFinite(lastSeg) ? Math.abs(segIdx - lastSeg) : 99;
+                if (d <= 1) sc -= 100;
+                else if (d <= 2) sc -= 3.0;
+            }
+            scores.push([k, sc]);
+        }
+        const mx = Math.max.apply(null, scores.map(function (x) { return x[1]; }));
+        let sum = 0;
+        const ws = scores.map(function (x) { const w = Math.exp((x[1] - mx) / 0.35); sum += w; return [x[0], w]; });
+        const rng = galSeedRng(String((tl && tl.key) || '') + '|' + segIdx + '|phase|' + state.phase);
+        let r = rng() * (sum || 1);
+        let chosen = ws[0][0];
+        for (const w of ws) { r -= w[1]; if (r <= 0) { chosen = w[0]; break; } }
+        for (const k of allowed) {
+            if (k === chosen) st.emoHunger[k] = 0;
+            else st.emoHunger[k] = (Math.max(0, Number(st.emoHunger[k]) || 0) + 1);
+        }
+        counts[chosen] = (Number(counts[chosen]) || 0) + 1;
+        st.emoLastLabel = chosen;
+        st.emoLastSeg = segIdx;
+        const p = GAL_PALETTE_BY_EN[chosen];
+        const out = p ? { zh: p.zh, en: p.en, motion: '', src: 'phase' } : null;
+        tl.emoPick[segIdx] = out;
+        return out;
+    } catch (e) { return null; }
+}
+function galBalancedNsfwEmotion(tl, segIdx, info) {
+    try {
+        const pool = GAL_NSFW_POOL.slice();
+        const key = String((tl && tl.key) || '') + '|' + segIdx + '|fair|balanced';
+        const cached = _galSegPickCache[key];
+        if (cached && pool.indexOf(cached) >= 0) {
+            const p0 = GAL_PALETTE_BY_EN[cached];
+            if (p0) return { zh: p0.zh, en: p0.en, motion: '', src: 'fair' };
+        }
+        // 语义分：本地候选 + 已返回的整段 AI 结果（只取情欲 10 张）
+        const sem = {};
+        let maxS = 0;
+        try {
+            const cands = galSegmentCandidates(tl, segIdx);
+            for (const it of cands) {
+                const en = it && it[0];
+                if (!en || !GAL_NSFW_LABELS[en]) continue;
+                sem[en] = Math.max(sem[en] || 0, Number(it[1]) || 0);
+                if (sem[en] > maxS) maxS = sem[en];
+            }
+        } catch (e) { /* ignore */ }
+        try {
+            const aiSeg = tl && tl.segAi && tl.segAi[segIdx];
+            if (aiSeg && aiSeg.en && GAL_NSFW_LABELS[aiSeg.en]) {
+                sem[aiSeg.en] = Math.max(sem[aiSeg.en] || 0, maxS || 1);
+                if (sem[aiSeg.en] > maxS) maxS = sem[aiSeg.en];
+            }
+        } catch (e) { /* ignore */ }
+        const s = settings();
+        s.nsfwFairSteps = (s.nsfwFairSteps && typeof s.nsfwFairSteps === 'object') ? s.nsfwFairSteps : {};
+        const steps = s.nsfwFairSteps;
+        const FLOOR = 0.55, LAMBDA = 0.45, TAU = 0.32, REP = 2.0, REP_W = 3;
+        const logits = [];
+        for (const k of pool) {
+            const semN = maxS > 0 ? Math.min(1.0, (sem[k] || 0) / maxS) : 0;
+            const base = Math.max(FLOOR, semN);
+            const st = Math.max(0, Number(steps[k]) || 0);
+            const bonus = LAMBDA * Math.log(1 + st);
+            const rep = st < REP_W ? REP : 0;
+            logits.push([k, (base + bonus - rep) / TAU]);
+        }
+        let mx = -Infinity;
+        for (const it of logits) mx = Math.max(mx, it[1]);
+        let sum = 0;
+        const weights = logits.map(function (it) { const w = Math.exp(it[1] - mx); sum += w; return [it[0], w]; });
+        const rng = galSeedRng(key + '|' + (Date.now() % 100000));
+        let r = rng() * (sum || 1);
+        let chosen = weights[0][0];
+        for (const w of weights) { r -= w[1]; if (r <= 0) { chosen = w[0]; break; } }
+        // 只对情欲池更新饥饿度；普通段落完全不碰这个池
+        for (const k of pool) steps[k] = (Math.max(0, Number(steps[k]) || 0)) + 1;
+        steps[chosen] = 0;
+        try { persist(); } catch (e) { /* ignore */ }
+        _galSegPickCache[key] = chosen;
+        const p = GAL_PALETTE_BY_EN[chosen];
+        return p ? { zh: p.zh, en: p.en, motion: '', src: 'fair' } : null;
+    } catch (e) { return null; }
+}
+function galFairNsfwEmotion(tl, segIdx, info) {
+    try {
+        const mode = String((function () { try { return settings().vnNsfwFair || 'phase'; } catch (e) { return 'phase'; } })());
+        if (mode === 'off' || mode === 'phase') return null;
+        if (!info || !GAL_NSFW_CONTEXT_RE.test(String(info.plain || ''))) return null;
+        if (mode === 'balanced') return galBalancedNsfwEmotion(tl, segIdx, info);
+        const pool = mode === 'all22'
+            ? GAL_PALETTE.map(function (p) { return p.en; })
+            : GAL_NSFW_POOL.slice();
+        if (!pool.length) return null;
+        const key = String((tl && tl.key) || '') + '|' + segIdx + '|fair|' + mode;
+        const cached = _galSegPickCache[key];
+        if (cached && pool.indexOf(cached) >= 0) {
+            const p0 = GAL_PALETTE_BY_EN[cached];
+            if (p0) return { zh: p0.zh, en: p0.en, motion: '', src: 'fair' };
+        }
+        galSchedInit();
+        const usage = _emoSched.usage || {};
+        let min = Infinity;
+        for (const k of pool) min = Math.min(min, Number(usage[k]) || 0);
+        const ties = pool.filter(function (k) { return (Number(usage[k]) || 0) === min; });
+        const rng = galSeedRng(key + '|' + (_emoSched.executed || 0));
+        const chosen = ties[Math.floor(rng() * ties.length)] || pool[0];
+        // 均匀轮换必须把每张的计数都 +1（galSchedCommit 会跳过 neutral，所以 neutral 单独记）
+        if (chosen === 'neutral') {
+            _emoSched.usage = usage;
+            usage.neutral = (usage.neutral || 0) + 1;
+            _emoSched.last = 'neutral';
+            _emoSched.executed = (_emoSched.executed || 0) + 1;
+        } else {
+            try { galSchedCommit(chosen); } catch (e) { /* ignore */ }
+        }
+        _galSegPickCache[key] = chosen;
+        const p = GAL_PALETTE_BY_EN[chosen];
+        return p ? { zh: p.zh, en: p.en, motion: '', src: 'fair' } : null;
+    } catch (e) { return null; }
+}
 function galSegmentEmotion(tl, segIdx) {
     try {
+        const _segInfo = tl && tl.byIdx && tl.byIdx[segIdx];
+        try {
+            const _st = state.gal;
+            if (_st) { const ph = galPhaseEmotion(tl, segIdx, _st); if (ph) return ph; }
+        } catch (e0) { /* ignore */ }
+        const fair = galFairNsfwEmotion(tl, segIdx, _segInfo);
+        if (fair) return fair;
+        // 整段 AI 语义结果优先（比关键词/单句 AI 更准）
+        const aiSeg = tl && tl.segAi && tl.segAi[segIdx];
+        if (aiSeg && aiSeg.en && aiSeg.en !== 'neutral') {
+            const p = GAL_PALETTE_BY_EN[aiSeg.en];
+            if (p) return { zh: p.zh, en: p.en, motion: '', src: 'ai-seg' };
+        }
         const cands = galSegmentCandidates(tl, segIdx);
         if (!cands.length) return { zh: '平静', en: 'neutral' };
         const pickMode = (function () { try { return String(settings().vnEmoPick || 'random'); } catch (e) { return 'random'; } })();
@@ -7005,10 +7674,183 @@ function galSegmentEmotion(tl, segIdx) {
         return hit ? { zh: hit.zh, en: hit.en } : { zh: '平静', en: 'neutral' };
     } catch (e) { return galSegmentEmotionWeighted(tl, segIdx); }
 }
-function galApplyBeatEmotion(name, emo, segText) {
+// ── 整段语义判表情（主方案）：把完整一段 + 上下文交给主 API，不再靠关键词硬猜 ──
+const _segEmoAiCache = {};
+const _segEmoAiPending = {};
+function galParseSegmentEmotion(raw) {
+    const s = String(raw || '');
+    let obj = null;
+    try {
+        const a = s.indexOf('{'), b = s.lastIndexOf('}');
+        if (a >= 0 && b > a) obj = JSON.parse(s.slice(a, b + 1));
+    } catch (e) { obj = null; }
+    let label = obj && (obj.emo || obj.emotion || obj.label || obj.result || obj.name);
+    if (label && typeof label === 'object') label = label.en || label.zh;
+    let hit = null;
+    if (label) hit = galProjectLabel(String(label));
+    if (!hit) {
+        // 模型只回了标签文本：按 22 张表从长到短找
+        const low = s.toLowerCase();
+        for (const p of GAL_PALETTE) {
+            if (low.indexOf(p.en.toLowerCase()) >= 0 || s.indexOf(p.zh) >= 0) { hit = p; break; }
+        }
+    }
+    if (!hit) return null;
+    const target = obj && (obj.target || obj.who || obj.character) ? String(obj.target || obj.who || obj.character).trim() : '';
+    return { zh: hit.zh, en: hit.en, conf: Number(obj && obj.confidence) || 0.8, src: 'ai-seg', target: target };
+}
+function galResolveAiTarget(raw, castNames) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    for (const n of castNames || []) {
+        if (!n) continue;
+        if (s === n || s.indexOf(n) >= 0 || n.indexOf(s) >= 0) return n;
+    }
+    return '';
+}
+function galSegmentEmotionAi(tl, segIdx, st) {
+    try {
+        if (String((function () { try { return settings().vnEmotionMode || 'ai'; } catch (e) { return 'ai'; } })()) !== 'ai') return;
+        const info = tl && tl.byIdx && tl.byIdx[segIdx];
+        if (!info) return;
+        // 严格轮换模式下不调用语义 AI；软保底模式仍调用，用 AI 分数修正语义权重
+        try {
+            const fairMode = String(settings().vnNsfwFair || 'balanced');
+            if ((fairMode === 'nsfw10' || fairMode === 'all22') && GAL_NSFW_CONTEXT_RE.test(String(info.plain || ''))) return;
+        } catch (e) { /* ignore */ }
+        const text = String(info.plain || (st && st.segs && st.segs[segIdx]) || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
+        if (!text) return;
+        const speaker = String(info.speaker || '');
+        const castNames = [];
+        const addCast = function (n) { n = String(n || '').trim(); if (n && n !== '旁白' && n !== '你' && castNames.indexOf(n) < 0) castNames.push(n); };
+        try { (st && st.sceneCast || []).forEach(addCast); } catch (e) { /* ignore */ }
+        try { (st && st.spriteCast || []).forEach(addCast); } catch (e) { /* ignore */ }
+        addCast(speaker);
+        addCast(st && st.lastSpeaker);
+        const key = galHashStr(speaker + '§' + text);
+        tl.segAi = tl.segAi || {};
+        const cached = _segEmoAiCache[key];
+        if (cached) {
+            if (!tl.segAi[segIdx] || tl.segAi[segIdx].en !== cached.en) {
+                tl.segAi[segIdx] = cached;
+                try {
+                    const ct = galResolveAiTarget(cached.target, castNames);
+                    if (ct) { tl.segTarget = tl.segTarget || {}; tl.segTarget[segIdx] = ct; }
+                } catch (e) { /* ignore */ }
+                try { if (state.gal && state.gal.emoTimeline === tl && state.gal.i === segIdx) galRefreshEmotionNow(); } catch (e) { /* ignore */ }
+            }
+            return;
+        }
+        if (_segEmoAiPending[key]) return;
+        _segEmoAiPending[key] = true;
+        const labels = GAL_PALETTE.map(function (m) { return m.en + '/' + m.zh; }).join('、');
+        const prevText = (function () {
+            try { const p = tl.byIdx[segIdx - 1]; return p && p.plain ? String(p.plain).slice(-240) : ''; } catch (e) { return ''; }
+        })();
+        const nextText = (function () {
+            try { const n = tl.byIdx[segIdx + 1]; return n && n.plain ? String(n.plain).slice(0, 240) : ''; } catch (e) { return ''; }
+        })();
+        const prompt = [
+            '【最高优先级】禁止输出任何思考、分析、计划、英文说明、内心独白；只允许输出一行 JSON。',
+            '你是视觉小说(Galgame)演出导演。读完下面完整一段，判断「画面里该换立绘的人」以及「这个人的表情」。',
+            '只能选一个标签：' + labels + '。',
+            '判断规则（重要）：',
+            '1. 按动作、生理反应、神态、对话态度判断，不要因为段落里没出现某个标签词就选 平静(neutral)。',
+            '2. 情欲、亲密、身体反应、冲突、撒娇/挑逗/求饶、失神/瘫软/余韵，都必须落到具体表情，不能给 平静。',
+            '3. 只有纯环境描写、睡着、完全没有情绪/身体反应时，才允许 平静(neutral)。',
+            '4. 片段之间的先后顺序：上一段 → 本段 → 下一段；本段最后的状态优先。',
+            '5. target 规则：台词段（本段以【角色】：“台词”开头）target 必须是这个角色；只有旁白段才按“被描写的人”选，旁白写「角色丁看着角色甲脸红」时 target 是角色甲，不是角色丁。',
+            '6. 如果本段是小满在说自己的感受，target 就是小满，不要因为上一段焦点是角色甲而选角色甲；无法判断时 target 给空字符串。',
+            '7. 「对X说道」「看着X」「问X」里的 X 只是说话/观看对象，不是 target；如果身体反应写的是小满，target 就是小满。',
+            '候选角色（target 只能从这些名字里选）：' + (castNames.length ? castNames.join('、') : (speaker || '当前主角')),
+            '示例（自然描写 → 标签）：',
+            '"她别过脸，耳根发烫" -> 羞 embarrassment',
+            '"他眼神暗了暗，喉结滚了一下" -> 欲 desire',
+            '"她仰起脖颈，脚背绷紧，眼前发白" -> 高潮 climax',
+            '"她眼神失焦，呆呆地" -> 失神 daze',
+            '"她主动贴上去，搂紧他脖子" -> 沉溺 indulgence',
+            '"她大口喘气，胸口剧烈起伏" -> 喘息 panting',
+            '"她眼圈泛红，声音哽咽" -> 悲 sadness',
+            '"她啧了一声，翻了个白眼" -> 烦 annoyance',
+            '"她长舒一口气，懒洋洋地眯起眼" -> 满足 satisfaction',
+            '"她瘫软如泥，连手指都抬不起来" -> 虚脱 exhaustion',
+            '"她弯起嘴角，笑出声" -> 笑 joy',
+            '"她媚眼如丝，故意凑近" -> 媚 flirt',
+            '"她拽住衣角，带着哭腔" -> 索求 begging',
+            '"她胸口还在轻喘，眼神慢慢缓过来" -> 余韵 afterglow',
+            '"她浑身发烫，双腿发软" -> 动情 arousal',
+            '"角色丁看着角色甲脸红，耳根发烫" -> target=角色甲, 羞 embarrassment',
+            '"她别过脸，耳根发烫"（上一段焦点是角色甲）-> target=角色甲, 羞 embarrassment',
+            '说话人：' + (speaker || '旁白/当前主角'),
+            '上一段：' + (prevText || '（无）'),
+            '本段：' + text,
+            '下一段：' + (nextText || '（无）'),
+            '再次强调：不要输出思考过程、计划、英文分析；只输出一行 JSON。',
+            '只输出一行 JSON：{"emo":"daze","target":"角色名或空字符串","confidence":0.8}，不要解释、不要代码块。',
+        ].join('\n');
+        callLLM(prompt, { maxTokens: 1200, timeout: 40 }).then(function (raw) {
+            const emo = galParseSegmentEmotion(raw);
+            _segEmoAiPending[key] = false;
+            if (!emo) return;
+            _segEmoAiCache[key] = emo;
+            try {
+                tl.segAi = tl.segAi || {};
+                tl.segAi[segIdx] = emo;
+                try {
+                    const tgt = galResolveAiTarget(emo.target, castNames);
+                    if (tgt) { tl.segTarget = tl.segTarget || {}; tl.segTarget[segIdx] = tgt; }
+                } catch (eT) { /* ignore */ }
+                try {
+                    const _fm = String(settings().vnNsfwFair || 'phase');
+                    if (_fm === 'balanced') {
+                        const fk = String((tl && tl.key) || '') + '|' + segIdx + '|fair|balanced';
+                        delete _galSegPickCache[fk];
+                    } else if (_fm === 'phase') {
+                        try { if (tl.emoPick) delete tl.emoPick[segIdx]; } catch (e1) { /* ignore */ }
+                    }
+                } catch (e0) { /* ignore */ }
+                if (state.gal && state.gal.emoTimeline === tl && state.gal.i === segIdx) galRefreshEmotionNow();
+            } catch (e) { /* ignore */ }
+        }).catch(function () { _segEmoAiPending[key] = false; });
+    } catch (e) { /* ignore */ }
+}
+
+function galHideSpeakerLabels(text, names) {
+    let s = String(text || '');
+    const list = Array.from(new Set((names || []).map(function (x) { return String(x || '').trim(); }).filter(Boolean)));
+    for (const n of list) {
+        const e = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        s = s.replace(new RegExp('【\\s*' + e + '\\s*】\\s*[：:]?\\s*', 'g'), '');
+        s = s.replace(new RegExp('(^|\\n)\\s*' + e + '\\s*[：:]\\s*', 'g'), '$1');
+    }
+    return s;
+}
+
+function galApplyBeatEmotion(name, emo, segText, force) {
     try {
         const st = state.gal;
         if (!st || !emo) return;
+        // 同一段只应用一次：避免生成/刷新时同一段话反复换表情
+        // AI 语义回调/打字机节拍用 force=true 覆盖一次
+        if (force && emo.src === 'ai-seg') {
+            if (st._emoAiSeg === st.i) return;
+            st._emoAiSeg = st.i;
+        }
+        if (galIsOrdinaryPlea(segText) && galBeatEmoToEn(emo) === 'begging') {
+            emo = GAL_PALETTE_BY_EN.fear;
+        }
+        if (st.nsfwScene && (!emo || GAL_NSFW_POOL.indexOf(galBeatEmoToEn(emo)) < 0)) {
+            emo = galNsfwEmotionFor(segText, emo && emo.en);
+        }
+        if (!force && st.i !== undefined && st._emoAppliedSeg === st.i) return;
+        st._emoAppliedSeg = st.i;
+        // 旁观者不配 NSFW 表情：没参与的角色一律回落到日常表情
+        // 纯台词（没有真实断续喘息）也不配 NSFW：站在旁边嘲讽/命令的人不该高潮
+        const _stageRole = st.stageRoles && st.stageRoles[name];
+        if (GAL_NSFW_POOL.indexOf(galBeatEmoToEn(emo)) >= 0 &&
+            (_stageRole === 'observer' || (_stageRole !== 'participant' && (galIsObserverDialogue(segText) || !galIsNsfwParticipant(name, segText, st))))) {
+            emo = galDailyEmotion(segText);
+        }
         const en = galBeatEmoToEn(emo);
         const prev = st.spriteEmo && st.spriteEmo[name] ? galBeatEmoToEn(st.spriteEmo[name]) : '';
         st.lastEmoAt = Date.now();
@@ -7021,7 +7863,7 @@ function galApplyBeatEmotion(name, emo, segText) {
                 const mo = String(emo.motion || '');
                 if (main && mo) {
                     const cls = 'emote-' + mo;
-                    main.classList.remove('emote-jump', 'emote-sink', 'emote-shake');
+                    main.classList.remove('emote-jump', 'emote-sink', 'emote-shake', 'emote-soft');
                     main.classList.add(cls);
                     setTimeout(function () { try { main.classList.remove(cls); } catch (e) { /* ignore */ } }, 780);
                 }
@@ -7064,7 +7906,7 @@ function galApplyPendingBeat() {
         st.lastBeatBi = bi;
         const emo = galBeatEmo(tl, pb.segIdx, bi);
         const nm = info.speaker || st.lastSpeaker || '';
-        galApplyBeatEmotion(nm, emo, st.segs[pb.segIdx]);
+        galApplyBeatEmotion(nm, emo, st.segs[pb.segIdx], true);
     } catch (e) { /* ignore */ }
 }
 function galQueueBeat(segIdx, bi) {
@@ -7111,12 +7953,31 @@ function galRefreshEmotionNow() {
     try {
         const st = state.gal;
         if (!st || !st.emoTimeline || st.i === undefined) return;
+        // 段尾舞台标记优先：旧 AI 回调不要再覆盖标记结果
+        if (st.stageMainEmo) return;
         const i = st.i;
         const info = st.emoTimeline.byIdx && st.emoTimeline.byIdx[i];
         if (!info || !info.beats.length) return;
         if (String(settings().vnEmoScope || 'segment') === 'segment') {
-            const nm = info.speaker || st.lastSpeaker || '';
-            try { galApplyBeatEmotion(nm, galSegmentEmotion(st.emoTimeline, i), st.segs[i]); } catch (e) { /* ignore */ }
+            let nm = String(st.sceneTarget || '');
+            if (!nm) {
+                try { nm = galSegmentTarget(st.emoTimeline, i, st); } catch (e) { nm = ''; }
+                if (nm) st.sceneTarget = nm;
+            }
+            if (!nm) {
+                nm = info.speaker || st.lastSpeaker || '';
+                if (!nm) {
+                    try {
+                        const cast = (st.sceneCast && st.sceneCast.length) ? st.sceneCast : (Array.isArray(st.spriteCast) ? st.spriteCast : []);
+                        nm = cast.length ? cast[cast.length - 1] : '';
+                    } catch (e) { /* ignore */ }
+                }
+            }
+            try {
+                const _emoNow = galSegmentEmotion(st.emoTimeline, i);
+                // 只有 AI 整段结果才强制覆盖一次；阶段/随机结果不要反复改同一段
+                galApplyBeatEmotion(nm, _emoNow, st.segs[i], !!( _emoNow && _emoNow.src === 'ai-seg'));
+            } catch (e) { /* ignore */ }
             return;
         }
         const txt = document.getElementById('ac-gal-text');
@@ -7138,11 +7999,21 @@ function galRefreshEmotionNow() {
 // 表情微动画：高兴跳一下 / 低落沉一下 / 生气抖一下（Gemini 建议的演出层）
 function galEmoteClass(emo) {
     const en = String((emo && emo.en) || '').toLowerCase();
-    if (!en || en === 'neutral') return '';
-    if (/joy|excitement|surprise|amusement|admiration|love|pride|optimism|gratitude|relief|curiosity/.test(en)) return 'emote-jump';
-    if (/sadness|grief|embarrassment|nervousness|remorse|disappointment|fear|caring|confusion/.test(en)) return 'emote-sink';
-    if (/anger|annoyance|disgust|disapproval/.test(en)) return 'emote-shake';
-    return '';
+    if (!en) return '';
+    // 不再使用上浮放大；表情变化时从跳/沉/抖里随机一个
+    const pool = ['emote-jump', 'emote-sink', 'emote-shake'];
+    return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function galPlayEmote(img, emo) {
+    try {
+        const cls = galEmoteClass(emo);
+        if (!img || !cls) return;
+        img.classList.remove('emote-jump', 'emote-sink', 'emote-shake', 'emote-soft');
+        void img.offsetWidth;
+        img.classList.add(cls);
+        setTimeout(function () { try { img.classList.remove(cls); } catch (e) { /* ignore */ } }, 900);
+    } catch (e) { /* ignore */ }
 }
 
 function galSpriteUrls(name, emo) {
@@ -7243,7 +8114,7 @@ async function galStSpriteResolve(name, emo) {
     return null;
 }
 
-async function galResolveSprite(name, emo) {
+async function galResolveSprite(name, emo, opts) {
     // 表情差分优先，其次基础立绘
     try {
         const exprMap = (assetScope().spriteExpr || {})[String(name)] || {};
@@ -7260,18 +8131,20 @@ async function galResolveSprite(name, emo) {
             }
         }
     } catch (e) { /* ignore */ }
-    // 面板里导入的基础立绘优先
-    try {
-        const rec = (assetScope().spriteMap || {})[String(name)];
-        if (rec) {
-            const url = typeof rec === 'string' ? rec : String(rec.url || '');
-            if (url) {
-                const t = (rec && typeof rec === 'object' && rec.t) ? ('v=' + rec.t) : '';
-                const sep = url.indexOf('?') >= 0 ? '&' : '?';
-                return { url: url + (t ? sep + t : ''), avatar: false, custom: true };
+    // 面板里导入的基础立绘优先（NSFW 场景禁止退回常态基础图）
+    if (!(opts && opts.requireExpr)) {
+        try {
+            const rec = (assetScope().spriteMap || {})[String(name)];
+            if (rec) {
+                const url = typeof rec === 'string' ? rec : String(rec.url || '');
+                if (url) {
+                    const t = (rec && typeof rec === 'object' && rec.t) ? ('v=' + rec.t) : '';
+                    const sep = url.indexOf('?') >= 0 ? '&' : '?';
+                    return { url: url + (t ? sep + t : ''), avatar: false, custom: true };
+                }
             }
-        }
-    } catch (e) { /* ignore */ }
+        } catch (e) { /* ignore */ }
+    }
     const key = String(name) + '|' + String((emo && emo.en) || 'neutral');
     if (Object.prototype.hasOwnProperty.call(_galSpriteCache, key)) return _galSpriteCache[key];
     // 酒馆官方「角色表情」素材直接复用（用户在 ST 表情扩展里传过的立绘不用再传一遍）
@@ -7770,25 +8643,34 @@ function viewAssets() {
         '<button class="ac-btn" id="ac-sprite-toggle">立绘：开</button>' +
         '<select class="ac-input" id="ac-sprite-pos" style="width:128px"><option value="right-third">构图：右1/3（推荐）</option><option value="center">构图：居中</option><option value="left-third">构图：左1/3</option><option value="right">构图：靠右</option><option value="left">构图：靠左</option><option value="custom">构图：自定义</option></select>' +
         '<select class="ac-input" id="ac-sprite-fallback" style="width:150px"><option value="default">无立绘用默认素材</option><option value="none">无立绘不显示</option></select>' +
-        '<select class="ac-input" id="ac-emo-mode" style="width:150px"><option value="ai">表情：AI 识别</option><option value="keyword">表情：关键词</option></select>' +
-        '<select class="ac-input" id="ac-emo-scope" style="width:168px"><option value="segment">表情变化：整段（推荐）</option><option value="beat">表情变化：逐句</option></select>' +
-        '<select class="ac-input" id="ac-emo-pick" style="width:190px"><option value="random">整段挑选：候选随机（推荐）</option><option value="weighted">整段挑选：加权最高</option></select>' +
+        '<select class="ac-input" id="ac-sprite-fit" style="width:196px" title="完整显示：站/坐/躺都按整张人物等比缩放，保证不出框；统一身高：旧版按人物高度统一，躺姿可能出框"><option value="contain">立绘适配：完整显示（推荐）</option><option value="uniform">立绘适配：统一身高</option></select>' +
+        '<select class="ac-input" id="ac-emo-every" style="width:190px"><option value="2">同一表情最多连续 2 段</option><option value="3">同一表情最多连续 3 段（推荐）</option><option value="4">同一表情最多连续 4 段</option><option value="5">同一表情最多连续 5 段</option></select>' +
+        '<select class="ac-input" id="ac-dir-think" style="width:170px"><option value="medium">导演思考：中（固定）</option></select>' +
         '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0"><input type="checkbox" id="ac-auto-reroll" /> 截断自动重roll</label>' +
         '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0" title="让 AI 在每句台词前标注【角色名】，Galgame 立绘/姓名牌 100% 正确"><input type="checkbox" id="ac-speaker-tag" /> AI 标注说话人</label>' +
         '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0" title="聊天正文里不显示【角色名】：前缀（只影响显示）"><input type="checkbox" id="ac-hide-chat-tags" /> 聊天隐藏标注</label>' +
+        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0" title="Galgame 正文和名牌不显示说话人，但 AI 仍读取原始标注"><input type="checkbox" id="ac-hide-gal-speaker" /> 正文隐藏说话人</label>' +
         '<select class="ac-input" id="ac-auto-reroll-max" style="width:76px"><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次</option></select>' +
         '<select class="ac-input" id="ac-stall-seconds" style="width:120px" title="连续多少秒没有新字才判定为截断/卡住"><option value="5">无字 5 秒算截断</option><option value="6">6 秒</option><option value="8">8 秒</option><option value="10">10 秒</option></select>' +
         '<select class="ac-input" id="ac-reroll-delay" style="width:132px" title="自动重新生成前等多久（让服务端冷却，降低再次截断概率）"><option value="5">等 5 秒再重roll</option><option value="10">10 秒</option><option value="15">15 秒</option><option value="20">20 秒</option><option value="30">30 秒</option></select>' +
         '</div></div>';
     h += '<div class="ac-card"><div class="h">🎯 自定义立绘位置 / 大小</div>' +
-        '<div class="hint">拖滑杆实时生效（Galgame 开着的话马上能看到）。也可以在 Galgame 顶栏点「🎯 调整」，直接拖动人物、滚轮调大小。</div>' +
+        '<div class="hint">拖滑杆实时生效（Galgame 开着的话马上能看到）。也可以在 Galgame 顶栏点「🎯 调整」，直接拖动人物、滚轮调大小。<br>「完整显示」模式：站姿贴底，横躺/宽幅自动垂直居中；上下偏移不生效（防止人物顶出画面）。</div>' +
         '<div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">' +
         '<label style="font-size:12px;color:#8fa0a0">水平位置 <span id="ac-sprite-x-val">68%</span><input type="range" id="ac-sprite-x" min="8" max="92" step="1" style="width:100%"></label>' +
         '<label style="font-size:12px;color:#8fa0a0">上下偏移 <span id="ac-sprite-y-val">0vh</span><input type="range" id="ac-sprite-y" min="-15" max="15" step="1" style="width:100%"></label>' +
         '<label style="font-size:12px;color:#8fa0a0">立绘高度 <span id="ac-sprite-size-val">132%</span><input type="range" id="ac-sprite-size" min="90" max="200" step="1" style="width:100%"></label>' +
-        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0"><input type="checkbox" id="ac-uniform-sprite" /> 自动统一立绘大小（按人物实际像素高度缩放）</label>' +
+        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0"><input type="checkbox" id="ac-uniform-sprite" /> 自动统一立绘大小（仅「统一身高」模式生效）</label>' +
         '<div><button class="ac-btn" id="ac-sprite-reset">恢复默认（右1/3 · 132%）</button></div>' +
         '</div></div>';
+    h += '<div class="ac-card"><div class="h">🖼 立绘实时预览</div>' +
+        '<div class="hint">不用打开 Galgame：这里直接按当前「构图 / 高度 / 适配模式」预览。站立贴底，横躺/宽幅立绘自动居中；角色和表情可以切换。</div>' +
+        '<div style="display:flex;gap:8px;margin:8px 0;flex-wrap:wrap">' +
+        '<select class="ac-input" id="ac-sprite-preview-char" style="flex:1 1 150px"></select>' +
+        '<select class="ac-input" id="ac-sprite-preview-emo" style="width:150px"></select>' +
+        '</div>' +
+        '<div id="ac-sprite-preview-stage"><img id="ac-sprite-preview-img" alt=""><div id="ac-sprite-preview-empty">选择角色查看预览</div></div>' +
+        '</div>';
     h += '<div class="ac-card"><div class="h">环境池（背景素材，全局共享）</div>' +
         '<div class="hint">所有角色卡共用；开自动切换后，正文出现素材名（如「卧室」）会自动切图。</div>' +
         '<div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap">' +
@@ -8079,8 +8961,10 @@ function renderAssetChars() {
             else if (!_cacheOk) paint([]);
         } catch (e) { /* ignore */ }
     });
+    try { galPreviewInit(true); } catch (e) { /* ignore */ }
 }
 function wireAssets() {
+    try { galPreviewInit(true); } catch (e) { /* ignore */ }
     const file = $('ac-env-file');
     const up = $('ac-env-upload');
     if (up && file) {
@@ -8305,14 +9189,14 @@ function galSceneCastFor(st, speakers, i) {
             if (galIsSceneBreakSeg(segs[k])) { end = k - 1; break; }
             if (isSoftSceneSeg(segs[k])) { end = k - 1; break; }
         }
-        // 名字别名去重：小满 / 林小满 这类后缀相同的名字只保留长名
+        // 名字别名去重：小满 / 夏小满 这类后缀相同的名字只保留短名（用户素材通常挂在短名上）
         const dedupe = function (arr) {
             const out = [];
             for (const nm0 of arr) {
                 let nm = nm0;
                 for (const other of arr) {
-                    if (other === nm || other.length <= nm.length) continue;
-                    if (other.slice(other.length - nm.length) === nm) { nm = other; break; }
+                    if (other === nm || other.length >= nm.length) continue;
+                    if (nm.slice(nm.length - other.length) === other) { nm = other; break; }
                 }
                 if (nm && out.indexOf(nm) < 0) out.push(nm);
             }
@@ -8341,7 +9225,7 @@ function galSceneCastFor(st, speakers, i) {
                 }
             }
             hits.sort(function (a, b) { return a[0] - b[0]; });
-            return dedupe(hits.map(function (x) { return x[2]; })).slice(0, 3);
+            return dedupe(hits.map(function (x) { return x[2]; })).slice(0, 8);
         }
         let main = speakers[i] || '';
         if (!main) { for (let k = i - 1; k >= start; k--) { if (speakers[k]) { main = speakers[k]; break; } } }
@@ -8349,7 +9233,185 @@ function galSceneCastFor(st, speakers, i) {
         const roster = [main];
         for (let k = i; k <= end; k++) { const nm = speakers[k]; if (nm && roster.indexOf(nm) < 0) roster.push(nm); }
         for (let k = start; k < i; k++) { const nm = speakers[k]; if (nm && roster.indexOf(nm) < 0) roster.push(nm); }
-        return dedupe(roster).slice(0, 3);
+        return dedupe(roster).slice(0, 8);
+    } catch (e) { return []; }
+}
+
+// 当前段属于哪个场景：以最近的 --- 场景分隔线为界
+function galSceneStartIndex(st, i) {
+    try {
+        const segs = (st && st.segs) || [];
+        for (let k = i - 1; k >= 0; k--) {
+            if (galIsSceneBreakSeg(segs[k])) return k + 1;
+        }
+    } catch (e) { /* ignore */ }
+    return 0;
+}
+
+function galIsObserverDialogue(text) {
+    const s = String(text || '');
+    const pure = /^\s*(?:【[^】]*】\s*[：:]?\s*)?[“"「『]/.test(s);
+    const moan = /([啊哦嗯唔哈]{2,}|[啊哦嗯唔][~～…—！!]|娇喘|呻吟|呜咽)/.test(s);
+    return pure && !moan;
+}
+
+function galNextEmotionFor(currentEn, role) {
+    const daily = ['neutral', 'joy', 'embarrassment', 'surprise', 'annoyance', 'pride', 'fear'];
+    const pool = role === 'participant' ? GAL_NSFW_POOL : daily;
+    const cur = String(currentEn || '');
+    let idx = pool.indexOf(cur);
+    if (idx < 0) idx = -1;
+    const en = pool[(idx + 1) % pool.length];
+    return GAL_PALETTE_BY_EN[en] || GAL_PALETTE_BY_EN.neutral;
+}
+
+// 旁观者用的日常表情：避免没参与性行为的角色出现动情/高潮/喘息
+// NSFW 场景里从已生成的 NSFW 差分中挑合适的，绝不退回常态
+function galIsOrdinaryPlea(text) {
+    const t = String(text || '');
+    const sexual = /给我|要我|再深|用力|操|插|顶进|干我|射|里面|继续/.test(t);
+    if (sexual) return false;
+    return /求求你|求求|快停下|不要|别看了|松手|放过|救命|不能再|不要了/.test(t);
+}
+function galNsfwEmotionFor(text, fallbackEn) {
+    const t = String(text || '');
+    if (galIsOrdinaryPlea(t) && (!fallbackEn || fallbackEn === 'begging' || fallbackEn === 'neutral')) {
+        return GAL_PALETTE_BY_EN.fear;
+    }
+    if (/高潮|绝顶|痉挛|泄身|climax/i.test(t)) return GAL_PALETTE_BY_EN.climax;
+    if (/余韵|事后|afterglow/i.test(t)) return GAL_PALETTE_BY_EN.afterglow;
+    if (/虚脱|力竭|脱力|瘫软|exhaust/i.test(t)) return GAL_PALETTE_BY_EN.exhaustion;
+    if (/满足|餍足|satisf/i.test(t)) return GAL_PALETTE_BY_EN.satisfaction;
+    if (/失神|迷离|恍惚|涣散|daze/i.test(t)) return GAL_PALETTE_BY_EN.daze;
+    if (/沉溺|迎合|沉沦|indulge/i.test(t)) return GAL_PALETTE_BY_EN.indulgence;
+    if (/喘息|喘|激烈|抽送|pant/i.test(t)) return GAL_PALETTE_BY_EN.panting;
+    if (/索求|求我给|求你给我|求我要|begging/i.test(t)) return GAL_PALETTE_BY_EN.begging;
+    const en = String(fallbackEn || '');
+    if (GAL_NSFW_POOL.indexOf(en) >= 0) return GAL_PALETTE_BY_EN[en] || GAL_PALETTE_BY_EN.arousal;
+    return GAL_PALETTE_BY_EN.arousal;
+}
+
+function galDailyEmotion(text) {
+    const t = String(text || '');
+    if (/怕|恐|慌|求求你|快停下|不要|放过|救命/.test(t)) return GAL_PALETTE_BY_EN.fear;
+    if (/羞|脸红|尴尬|不好意思/.test(t)) return GAL_PALETTE_BY_EN.embarrassment;
+    if (/惊|愣|怔|意外/.test(t)) return GAL_PALETTE_BY_EN.surprise;
+    if (/怒|冷|哼|不悦/.test(t)) return GAL_PALETTE_BY_EN.annoyance;
+    if (/轻蔑|从容|上位|傲慢|得意|居高临下/.test(t)) return GAL_PALETTE_BY_EN.pride;
+    if (/笑|得意|满意|愉悦/.test(t)) return GAL_PALETTE_BY_EN.joy;
+    return GAL_PALETTE_BY_EN.neutral;
+}
+
+// 这个角色本轮是否真的在参与性行为/高唤醒；不参与的人只配日常表情
+function galIsNsfwParticipant(name, segText, st) {
+    try {
+        const nm = String(name || '').trim();
+        if (!nm) return false;
+        const s = String(segText || '');
+        const cast = ((st && st.sceneCast) || []).filter(Boolean);
+        const strong = GAL_NSFW_STRONG_RE.test(s) || GAL_NSFW_CONTEXT_RE.test(s);
+        // 没有身体/情欲线索：谁都不是本轮参与者，日常表情
+        if (!strong) return false;
+        const seg = Number(st && st.i) || 0;
+        st.nsfwActiveUntil = st.nsfwActiveUntil || {};
+        st.observerUntil = st.observerUntil || {};
+        const pureDialogue = /^[\s“"「『]/.test(s);
+        const REAL_MOAN_RE = /([啊哦嗯唔哈]{2,}|[啊哦嗯唔][~～…—！!]|娇喘|呻吟|呜咽)/;
+        const clauses = s.split(/[，。；！？,;!?]/);
+        let sawObserver = false;
+        let nsfwClause = false;
+        for (const c of clauses) {
+            if (c.indexOf(nm) < 0) continue;
+            // 旁观动作优先于同小句的 NSFW 词：
+            // 「角色乙环抱双臂、俯视着双乳袒露的角色甲」不能算角色乙参与
+            if (/(俯视|看着|望着|旁观|倚|站在|环抱|轻蔑|从容|打量|扫过)/.test(c)) {
+                sawObserver = true;
+            } else if (GAL_NSFW_STRONG_RE.test(c) || GAL_NSFW_CONTEXT_RE.test(c)) {
+                nsfwClause = true;
+            }
+        }
+        if (sawObserver) {
+            delete st.nsfwActiveUntil[nm];
+            st.observerUntil[nm] = seg + 2;
+            return false;
+        }
+        // 上一段在旁观：下一段即使只有台词/名字不出现，也保持旁观
+        if (Number(st.observerUntil[nm] || 0) >= seg && pureDialogue) return false;
+        if (nsfwClause) {
+            st.nsfwActiveUntil[nm] = seg + 2;
+            return true;
+        }
+        // 当前段主体：只有正文没提到别的在场角色时才按参与者算
+        // （避免「角色乙俯视着角色甲」这种旁观句被当成角色乙在参与）
+        const focus = String((st && (st.sceneTarget || st.emoFocusChar)) || '');
+        if (focus && focus === nm) {
+            const others = cast.some(function (n) { return n && n !== nm && s.indexOf(n) >= 0; });
+            if (!others) {
+                // 纯台词段不能只凭“当前主体”算参与；必须真的有断续喘息
+                if (pureDialogue && !REAL_MOAN_RE.test(s)) return false;
+                st.nsfwActiveUntil[nm] = seg + 2;
+                return true;
+            }
+        }
+        // 最近两段参与过：允许余韵/喘息延续
+        if (Number(st.nsfwActiveUntil[nm] || 0) >= seg) return true;
+        return false;
+    } catch (e) { return false; }
+}
+
+// 3 个槽位的动态立绘名单：当前主体必在；新人顶替最久没活跃的人
+function galActiveSlots(st, candidates, focus, segIdx) {
+    try {
+        if (!st) return [];
+        const pool = [];
+        const add = function (n) {
+            n = String(n || '').trim();
+            if (!n) return;
+            for (const old of pool) {
+                if (old === n) return;
+                if (old.length > n.length && old.slice(-n.length) === n) return; // 已有长名，跳过短名
+                if (n.length > old.length && n.slice(-old.length) === old) { pool[pool.indexOf(old)] = n; return; }
+            }
+            pool.push(n);
+        };
+        (candidates || []).forEach(add);
+        const f = String(focus || '').trim();
+        if (f) add(f);
+        if (st._slotsAnchor !== st.sceneAnchor) {
+            st._slotsAnchor = st.sceneAnchor;
+            st.activeSlots = [];
+            st.charLastActive = {};
+        }
+        st.charLastActive = st.charLastActive || {};
+        st.activeSlots = Array.isArray(st.activeSlots) ? st.activeSlots : [];
+        const si = Number(segIdx) || 0;
+        const text = String((st.segs && st.segs[si]) || '');
+        if (f) st.charLastActive[f] = si + 1000;
+        for (const n of pool) {
+            if (n !== f && text.indexOf(n) >= 0) st.charLastActive[n] = Math.max(Number(st.charLastActive[n] || 0), si);
+        }
+        st.activeSlots = st.activeSlots.filter(function (n) { return n && (pool.indexOf(n) >= 0 || n === f); });
+        if (f && st.activeSlots.indexOf(f) < 0) {
+            if (st.activeSlots.length < 3) {
+                st.activeSlots.push(f);
+            } else {
+                let victim = -1;
+                let oldest = Infinity;
+                for (let k = 0; k < st.activeSlots.length; k++) {
+                    const n = st.activeSlots[k];
+                    if (n === f) continue;
+                    const score = Number(st.charLastActive[n] || 0);
+                    if (score < oldest) { oldest = score; victim = k; }
+                }
+                if (victim < 0) victim = 0;
+                st.activeSlots[victim] = f;
+            }
+        }
+        for (const n of pool) {
+            if (st.activeSlots.length >= 3) break;
+            if (st.activeSlots.indexOf(n) < 0) st.activeSlots.push(n);
+        }
+        return st.activeSlots.slice(0, 3);
     } catch (e) { return []; }
 }
 
@@ -8365,23 +9427,59 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
     st.spriteEmo = st.spriteEmo || {};
     // 场景白名单：防止情绪时间轴/其它调用把别的场景的人塞回来
     const _scene = Array.isArray(st.sceneCast) ? st.sceneCast : null;
-    if (speaker && _scene && _scene.indexOf(speaker) < 0) speaker = '';
-    if (speaker) {
-        if (st.spriteCast.indexOf(speaker) < 0) st.spriteCast.push(speaker);
-        st.lastSpeaker = speaker;
-        st.spriteEmo[speaker] = forcedEmo || galProjectEmotion(galSpriteEmotion(segText), segText);
-        try { if (forcedEmo || !(state.gal && state.gal.emoTimeline)) galSetEmoBadge(st.spriteEmo[speaker], speaker, (forcedEmo && forcedEmo.src) || ''); } catch (e) { /* ignore */ }
+    const _cleanName = function (s) { return String(s || '').replace(/[（(【\[].*?[)）】\]]/g, '').trim(); };
+    const _stageMain = (st.spriteCast || []).concat(st.sceneCast || []).find(function (n) {
+        return st.stagePos && st.stagePos[n] === 1;
+    }) || '';
+    let _focus = _cleanName(speaker) || _cleanName(_stageMain) || _cleanName(st.lastSpeaker) || _cleanName(st.sceneTarget);
+    try {
+        const _un = String(ctx.name1 || '');
+        if (_un && _focus === _un && _stageMain) _focus = _stageMain;
+    } catch (eF) { /* ignore */ }
+    if (_focus) {
+        st.lastSpeaker = _focus;
+        // 同一段已经应用过表情：重绘不要用本地规则把 AI/舞台结果覆盖掉
+        const _sameSeg = st._emoAppliedSeg === st.i && st.spriteEmo[_focus] && !forcedEmo;
+        if (!_sameSeg) {
+            st.spriteEmo[_focus] = forcedEmo || galProjectEmotion(galSpriteEmotion(segText), segText);
+        }
+        // 旁观者不配 NSFW 表情：没参与的人强制日常表情
+        const _sr = st.stageRoles && st.stageRoles[_focus];
+        if (GAL_NSFW_POOL.indexOf(galBeatEmoToEn(st.spriteEmo[_focus])) >= 0 &&
+            (_sr === 'observer' || (_sr !== 'participant' && (galIsObserverDialogue(segText) || !galIsNsfwParticipant(_focus, segText, st))))) {
+            st.spriteEmo[_focus] = galDailyEmotion(segText);
+        }
+        try { galSetEmoBadge(st.spriteEmo[_focus], _focus, (forcedEmo && forcedEmo.src) || ''); } catch (e) { /* ignore */ }
     }
-    if (_scene && _scene.length) {
-        st.spriteCast = st.spriteCast.filter(function (n) { return _scene.indexOf(n) >= 0; });
-        if (!st.spriteCast.length) st.spriteCast = _scene.slice(0, 3);
+    // 侧边角色如果还挂着上一场的 NSFW 表情，但本轮没参与 → 换回日常
+    for (const _n of st.spriteCast) {
+        if (!_n || _n === _focus) continue;
+        const _sr = st.stageRoles && st.stageRoles[_n];
+        if (st.spriteEmo[_n] && GAL_NSFW_POOL.indexOf(galBeatEmoToEn(st.spriteEmo[_n])) >= 0 &&
+            (_sr === 'observer' || (_sr !== 'participant' && (galIsObserverDialogue(segText) || !galIsNsfwParticipant(_n, segText, st))))) {
+            st.spriteEmo[_n] = galDailyEmotion(segText);
+        }
     }
-    if (st.spriteCast.length > 3) st.spriteCast = st.spriteCast.slice(st.spriteCast.length - 3);
+    // 3 个槽位动态顶替：新出场的人顶掉最久没活跃的那个，不再直接丢弃第 4 人
+    st.spriteCast = galActiveSlots(st, _scene || st.spriteCast, _focus, st.i || 0);
     let cast = st.spriteCast.slice();
     try { if (window.innerWidth < 600 && cast.length > 2) cast = cast.slice(0, 2); } catch (e) { /* ignore */ }
-    const mainName = speaker || st.lastSpeaker || (cast.length ? cast[cast.length - 1] : '');
+    const _userName = (function () { try { return String(ctx.name1 || '').trim(); } catch (e) { return ''; } })();
+    // 用户没有立绘，不能占 cast 槽位
+    if (_userName) cast = cast.filter(function (n) { return n !== _userName; });
+    // 舞台里还有第三个人时补进槽位，别让画面只剩两个人
+    try {
+        for (const _n of (st.sceneCast || [])) {
+            if (cast.length >= 3) break;
+            if (_n && _n !== _userName && cast.indexOf(_n) < 0) cast.push(_n);
+        }
+    } catch (e) { /* ignore */ }
+    let mainName = _focus || _cleanName(st.lastSpeaker) || (cast.length ? cast[cast.length - 1] : '');
     if (!mainName) { wrap.innerHTML = ''; return; }
-    if (cast.indexOf(mainName) < 0) cast.push(mainName);
+    // 说话人优先；别名/括号清洗后必须落在 cast 里，否则不要把主位让给 stageTarget
+    const _mainHit = cast.find(function (n) { return n === mainName || (n.length > mainName.length && n.slice(-mainName.length) === mainName) || (mainName.length > n.length && mainName.slice(-n.length) === n); });
+    if (_mainHit) mainName = _mainHit;
+    else if (cast.indexOf(mainName) < 0) cast.push(mainName);
     // ── 构图（Gemini 建议的黄金三分站位）：主立绘右 1/3，配角左/中左，第三远景 ──
     let pos = String(s.vnSpritePos || 'right-third');
     if (!/^(right-third|left-third|right|left|center|custom)$/.test(pos)) pos = 'right-third';
@@ -8424,34 +9522,201 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
     const activeLayout = { main: _mainX + 'vw', sides: _sideXs.map(function (x) { return x + 'vw'; }) };
     wrap.style.setProperty('--ac-sprite-dy', (Math.max(-15, Math.min(15, Number(s.vnSpriteY) || 0))) + 'vh');
     wrap.style.setProperty('--ac-sprite-maxw', h >= 190 ? '88vw' : (h >= 150 ? '74vw' : '56vw'));
+    // ── 适配模式：contain=完整显示（站/坐/躺都不出框）；uniform=旧版按身高统一 ──
+    const _fitMode = String(s.vnSpriteFit || 'contain') !== 'uniform';
+    wrap.classList.toggle('fit', _fitMode);
+    if (_fitMode) {
+        let _fitH = Math.round(Math.min(88, Math.max(54, h * 0.67)));
+        let _fitW = Math.round(Math.min(88, Math.max(36, h * 0.42)));
+        if (_isMobile) {
+            _fitH = Math.round(Math.min(84, Math.max(52, h * 0.60)));
+            _fitW = Math.round(Math.min(72, Math.max(34, h * 0.36)));
+        } else if (cast.length <= 2) {
+            // 两人对称站位：每张约半屏宽，保证完整露出
+            _fitH = Math.max(_fitH, 92);
+            _fitW = Math.max(_fitW, 44);
+        } else {
+            // 三人同框：略小，给中轴两侧和边上第三人留空间
+            _fitH = Math.max(_fitH, 86);
+            _fitW = Math.max(_fitW, 38);
+        }
+        // 画框不能超出屏幕：按主立绘水平中心限制最大宽度（左右各留 2vw）
+        const _centerMaxW = Math.max(24, Math.min(88, 2 * Math.min(_mainX, 100 - _mainX) - 4));
+        _fitW = Math.min(_fitW, Math.round(_centerMaxW));
+        wrap.style.setProperty('--ac-sprite-fit-h', _fitH + 'vh');
+        wrap.style.setProperty('--ac-sprite-fit-w', _fitW + 'vw');
+        try {
+            wrap.querySelectorAll('.ac-gal-sprite').forEach(function (el) { el.style.scale = ''; el.style.transformOrigin = ''; });
+        } catch (e) { /* ignore */ }
+    } else {
+        try {
+            wrap.querySelectorAll('.ac-gal-sprite').forEach(function (el) { try { galApplySpriteNorm(el, el.getAttribute('src')); } catch (e0) { /* ignore */ } });
+        } catch (e) { /* ignore */ }
+    }
     const sides = cast.filter(function (n) { return n !== mainName; });
+    // user 永远不进入 Galgame 立绘；场上固定两个 NPC 高亮
+    if (_userName) {
+        cast = cast.filter(function (n) { return n !== _userName; });
+        st.spriteCast = (st.spriteCast || []).filter(function (n) { return n !== _userName; });
+        st.sceneCast = (st.sceneCast || []).filter(function (n) { return n !== _userName; });
+    }
+    const _hasDialogue = /[“"「『]/.test(String(segText || '')) || !!galExplicitSpeaker(segText);
+    const _twoLit = cast.length >= 2;
+    // 固定槽位记忆：同一个人入场后永远留在原来的左/中/右，不因换焦点移动
+    st.slotMap = st.slotMap || {};
+    for (const _k of Object.keys(st.slotMap)) {
+        if (cast.indexOf(_k) < 0) delete st.slotMap[_k];
+    }
+    const _usedSlots = {};
+    for (const nm of cast.slice().sort(function (a, b) { return (a === mainName ? -1 : 0) - (b === mainName ? -1 : 0); })) {
+        let _s = Number(st.slotMap[nm]);
+        if (!Number.isFinite(_s) || _s < 0 || _s > 2 || _usedSlots[_s]) {
+            _s = -1;
+            for (let _k = 0; _k < 3; _k++) {
+                if (!_usedSlots[_k]) { _s = _k; break; }
+            }
+        }
+        if (_s >= 0) {
+            st.slotMap[nm] = _s;
+            _usedSlots[_s] = true;
+        }
+    }
     // 移除不在 cast 里的图
     Array.from(wrap.children).forEach(function (el) {
         if (el.dataset && cast.indexOf(el.dataset.name) < 0) el.remove();
     });
-    const setStyle = function (img, isMain, sideIdx) {
+    // 对话对象：优先正文点名/上一轮说话人，绝不盲取 cast[0]
+    const _prevSpk = (st._prevMain && st._prevMain !== mainName) ? st._prevMain : '';
+    st._prevMain = mainName;
+    const _notObs = function (n) { return n && n !== mainName && !(st.stageRoles && st.stageRoles[n] === 'observer'); };
+    const _matchCast = function (raw) {
+        if (!raw) return '';
+        return cast.find(function (n) { return n !== mainName && (n === raw || (n.length > raw.length && n.slice(-raw.length) === raw) || (raw.length > n.length && raw.slice(-n.length) === n)); }) || '';
+    };
+    // 对话对象可以是旁观者：正文点名/称呼优先；不做单字暴走匹配
+    const _candText = cast.find(function (n) {
+        if (!n || n === mainName) return false;
+        const _t = String(segText || '');
+        if (_t.indexOf(n) >= 0) return true;
+        // 只接受“角色乙/白女士/白先生”这类明确称呼，避免“白天/明白”误命中
+        const _sur = n.slice(0, 1);
+        return new RegExp(_sur + '(阿姨|女士|先生|叔叔|姐姐|哥哥|妈妈)').test(_t);
+    }) || '';
+    const _candTgt = _matchCast(_cleanName(st.stageTarget || st.sceneTarget));
+    const _candPrev = _matchCast(_cleanName(_prevSpk));
+    const _candPart = cast.find(_notObs) || '';
+    const _posListener = cast.find(function (n) { return st.stagePos && st.stagePos[n] === 2; }) || '';
+    let _listenerName = _posListener || _candText || _candTgt || _candPrev || _candPart || cast.find(function (n) { return n !== mainName; }) || '';
+    // user 永远不显示：user 说话时，主位交给第一个 NPC，另一个 NPC 做对话对象
+    if (_userName && mainName === _userName) {
+        mainName = cast.find(function (n) { return n !== _userName; }) || mainName;
+        _listenerName = cast.find(function (n) { return n !== mainName; }) || '';
+    }
+    if (!_listenerName || _listenerName === mainName) {
+        _listenerName = cast.find(function (n) { return n !== mainName; }) || '';
+    }
+    // 主位和对话对象必须占 0/1 两个高亮槽，否则会叠在同一位置
+    try {
+        let _ms = Number(st.slotMap[mainName]);
+        if (mainName && _ms !== 0 && _ms !== 1) {
+            const _swapM = cast.find(function (n) {
+                return n !== mainName && (Number(st.slotMap[n]) === 0 || Number(st.slotMap[n]) === 1);
+            });
+            if (_swapM) {
+                const _old = Number(st.slotMap[_swapM]);
+                st.slotMap[_swapM] = _ms;
+                st.slotMap[mainName] = _old;
+            } else {
+                st.slotMap[mainName] = 0;
+            }
+        }
+        if (_listenerName && _listenerName !== mainName) {
+            const _ls = Number(st.slotMap[_listenerName]);
+            if (_ls !== 0 && _ls !== 1) {
+                const _other = Number(st.slotMap[mainName]) === 1 ? 0 : 1;
+                const _occ = cast.find(function (n) {
+                    return n !== mainName && n !== _listenerName && Number(st.slotMap[n]) === _other;
+                });
+                if (_occ) st.slotMap[_occ] = _ls;
+                st.slotMap[_listenerName] = _other;
+            }
+        }
+    } catch (eSlotFix) { /* ignore */ }
+    const _slotMainX = parseFloat(activeLayout.main) || 68;
+    // 两个对话角色都靠中间；第三人退到最边上
+    const _leftLayout = _slotMainX < 50;
+    const _slot0X = (_leftLayout ? 30 : 70) + 'vw';
+    const _slot1X = (_leftLayout ? 70 : 30) + 'vw';
+    const _slot2X = (_leftLayout ? 94 : 6) + 'vw';
+    const _slot3X = (_leftLayout ? 6 : 94) + 'vw';
+    const _idleNames = cast.filter(function (n) { return n !== mainName && !(_twoLit && n === _listenerName); });
+    const _mainSlot = st.slotMap[mainName] === 1 ? 1 : 0;
+    const setStyle = function (img, isMain, slotIdx, isListener) {
         img.classList.toggle('main', isMain);
         img.classList.toggle('side', !isMain);
+        const _lit = isMain || (_twoLit && isListener);
+        const _isIdle = !isMain && !_lit;
+        img.classList.toggle('lit', _lit);
+        img.classList.toggle('idle', _isIdle);
+        img.classList.remove('dim');
         img.classList.remove('side-far');
         img.style.left = '';
         img.style.right = '';
         img.style.marginLeft = '';
         img.style.marginRight = '';
-        if (isMain) {
-            img.style.setProperty('--ac-pos-x', activeLayout.main);
+        let _pos;
+        if (_isIdle) {
+            const _ii = Math.max(0, _idleNames.indexOf(img.dataset.name));
+            _pos = (_ii % 2 === 0) ? _slot2X : _slot3X; // 待命角色分到左右下角
+        } else if (!_twoLit) {
+            // 动作/旁白：主位回右侧三分之一；user 对话：单 NPC 居中
+            _pos = _hasDialogue ? '50vw' : (_slotMainX + 'vw');
+        } else if (cast.length <= 2) {
+            _pos = slotIdx === 0 ? _slot0X : _slot1X;
         } else {
-            const nx = activeLayout.sides[Math.min(Math.max(0, sideIdx), activeLayout.sides.length - 1)] || activeLayout.sides[0];
-            img.style.setProperty('--ac-pos-x', nx);
-            if (sideIdx >= 1) img.classList.add('side-far');
+            // 每个人固定在自己的槽位，不因主位变化而左右移动
+            _pos = slotIdx === 1 ? _slot1X : _slot0X;
+            // 对话对象若被分到 idle 槽，临时占另一侧高亮位，不和主位重叠
+            if (isListener && slotIdx >= 2) {
+                _pos = _mainSlot === 1 ? _slot0X : _slot1X;
+            }
+        }
+        img.style.setProperty('--ac-pos-x', _pos);
+        if (_fitMode) {
+            // 谁 idle 谁缩小并下沉到画面角落
+            const _h = _isIdle ? 56 : (cast.length <= 2 ? 90 : 88);
+            const _wMax = _isIdle ? 26 : (cast.length <= 2 ? 44 : 40);
+            // 统一用高度对齐：宽度随原图比例，避免宽图被 30vw 卡小
+            img.style.width = 'auto';
+            img.style.height = _h + 'vh';
+            img.style.maxWidth = _wMax + 'vw';
+            img.style.maxHeight = 'none';
+            img.style.bottom = _isIdle ? '-2vh' : '-6vh';
+        } else {
+            img.style.width = '';
+            img.style.height = '';
+            img.style.maxWidth = '';
+            img.style.maxHeight = '';
+            img.style.bottom = '';
         }
     };
     cast.forEach(function (nm) {
         const isMain = (nm === mainName);
-        const sideIdx = isMain ? -1 : Math.max(0, sides.indexOf(nm));
-        const emo = (isMain && speaker) ? st.spriteEmo[nm] : (st.spriteEmo[nm] || { zh: '平静', en: 'neutral' });
-        galResolveSprite(nm, emo).then(function (hit) {
+        const isListener = !!(_listenerName && nm === _listenerName);
+        const slotIdx = st.slotMap[nm] != null ? st.slotMap[nm] : Math.max(0, cast.indexOf(nm));
+        let emo = (isMain && speaker) ? st.spriteEmo[nm] : (st.spriteEmo[nm] || { zh: '平静', en: 'neutral' });
+        if (st.nsfwScene && (!emo || GAL_NSFW_POOL.indexOf(galBeatEmoToEn(emo)) < 0)) {
+            emo = galNsfwEmotionFor(segText, emo && emo.en);
+        }
+        if (galIsOrdinaryPlea(segText) && galBeatEmoToEn(emo) === 'begging') {
+            emo = GAL_PALETTE_BY_EN.fear;
+        }
+        galResolveSprite(nm, emo, { requireExpr: !!st.nsfwScene }).then(function (hit) {
             let img = Array.from(wrap.children).find(function (el) { return el.dataset && el.dataset.name === nm; });
-            if (!hit) { if (img) img.remove(); return; }
+            if (!hit) {
+                // 当前表情缺图时保留上一张立绘，不要直接把人删掉
+                return;
+            }
             if (!img) {
                 img = document.createElement('img');
                 img.className = 'ac-gal-sprite' + (hit.avatar ? ' avatar' : '');
@@ -8460,39 +9725,41 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
                 img.src = hit.url;
                 wrap.appendChild(img);
                 try { galApplySpriteNorm(img, hit.url); } catch (e) { /* ignore */ }
+                try { galApplySpriteLandscape(img, hit.url); } catch (e) { /* ignore */ }
                 try { void img.offsetWidth; } catch (e) { /* ignore */ }
                 img.classList.add('on');
+                galPlayEmote(img, emo);
             } else if (img.getAttribute('src') !== hit.url) {
-                // 表情切换：按情绪挂一个微动画（跳/沉/抖）
+                // 先预加载新图，再快速交叉切换；避免长时间空白
+                let _swapped = false;
+                const _swap = function () {
+                    if (_swapped) return;
+                    _swapped = true;
+                    try {
+                        img.src = hit.url;
+                        try { galApplySpriteNorm(img, hit.url); } catch (e1) { /* ignore */ }
+                        try { galApplySpriteLandscape(img, hit.url); } catch (e1) { /* ignore */ }
+                        img.classList.toggle('avatar', !!hit.avatar);
+                        img.style.transition = 'opacity .12s ease';
+                        img.style.opacity = '1';
+                        galPlayEmote(img, emo);
+                    } catch (e0) { /* ignore */ }
+                };
                 try {
-                    const emote = galEmoteClass(emo);
-                    if (emote) {
-                        img.classList.remove('emote-jump', 'emote-sink', 'emote-shake');
-                        img.classList.add(emote);
-                        setTimeout(function () { try { img.classList.remove(emote); } catch (e0) { /* ignore */ } }, 760);
-                    }
-                } catch (e0) { /* ignore */ }
-                // 表情切换：先淡出，换图后再淡入
-                try {
-                    img.style.transition = 'opacity .16s ease';
-                    img.style.opacity = '0';
-                    setTimeout(function () {
+                    const pre = new Image();
+                    pre.onload = function () {
                         try {
-                            img.src = hit.url;
-                            try { galApplySpriteNorm(img, hit.url); } catch (e1) { /* ignore */ }
-                            img.classList.toggle('avatar', !!hit.avatar);
-                            const back = function () { try { img.style.opacity = '1'; } catch (e0) { /* ignore */ } };
-                            img.addEventListener('load', back, { once: true });
-                            setTimeout(back, 400);
-                        } catch (e0) { /* ignore */ }
-                    }, 170);
-                } catch (e0) {
-                    img.src = hit.url;
-                    img.classList.toggle('avatar', !!hit.avatar);
-                }
+                            img.style.transition = 'opacity .08s ease';
+                            img.style.opacity = '0';
+                            setTimeout(_swap, 80);
+                        } catch (e0) { _swap(); }
+                    };
+                    pre.onerror = _swap;
+                    pre.src = hit.url;
+                    setTimeout(function () { if (!_swapped) _swap(); }, 600);
+                } catch (e0) { _swap(); }
             }
-            setStyle(img, isMain, sideIdx);
-            img.classList.toggle('dim', narration ? true : !isMain);
+            setStyle(img, isMain, slotIdx, isListener);
         }).catch(function () { /* ignore */ });
     });
 }
@@ -8537,8 +9804,255 @@ function galCleanText(t) {
     return s.trim();
 }
 
+// 主模型内联舞台标签：<stage target="角色乙" cast="角色乙:observer:pride|角色甲:participant:arousal"/>
+function galParseStageTags(raw) {
+    const out = [];
+    try {
+        const s = String(raw || '');
+        const re = /<stage\b([^>]*)\/?>|<!--\s*stage\b([\s\S]*?)-->/gi;
+        let m;
+        while ((m = re.exec(s))) {
+            const attrs = {};
+            const attrText = String(m[1] != null ? m[1] : (m[2] || ''));
+            const ar = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+            let am;
+            while ((am = ar.exec(attrText))) attrs[am[1].toLowerCase()] = String(am[2] != null ? am[2] : am[3] || '');
+            const cast = [];
+            for (const part of String(attrs.cast || '').split('|')) {
+                const bits = part.split(':').map(function (x) { return String(x || '').trim(); });
+                if (!bits[0]) continue;
+                const _ek = String(bits[2] || '').toLowerCase();
+                const p = GAL_PALETTE_BY_EN[_ek] || GAL_PALETTE_BY_ZH[bits[2]] || null;
+                const _st = String(bits[1] || '').toLowerCase().replace(/[\s_-]/g, '');
+                const state = /nude|naked|undress|裸|脱/.test(_st) ? 'nude'
+                    : (/cloth|dress|穿/.test(_st) ? 'clothed'
+                    : (/particip|active|sex/.test(_st) ? 'participant' : 'observer'));
+                cast.push({ name: bits[0], state: state, role: (state === 'nude' || state === 'participant') ? 'participant' : 'observer', emo: p });
+            }
+            out.push({ target: String(attrs.target || '').trim(), cast: cast, index: m.index, end: re.lastIndex });
+        }
+    } catch (e) { /* ignore */ }
+    return out;
+}
+
+// 正文生成完后，由 FateLoom 自己的 API 单独做一次“导演”标注
+const _directorStageCache = {};
+const _directorBusy = {};
+const DIRECTOR_STORE_KEY = 'fateloom_director_v5';
+function galDirectorStoreRead(key) {
+    try {
+        const raw = localStorage.getItem(DIRECTOR_STORE_KEY);
+        if (!raw) return null;
+        const all = JSON.parse(raw);
+        const hit = all && all[key];
+        return hit && hit.tags ? hit.tags : null;
+    } catch (e) { return null; }
+}
+function galDirectorStoreWrite(key, tags) {
+    try {
+        const raw = localStorage.getItem(DIRECTOR_STORE_KEY);
+        const all = raw ? (JSON.parse(raw) || {}) : {};
+        all[key] = { t: Date.now(), tags: tags };
+        const keys = Object.keys(all).sort(function (a, b) { return (all[b].t || 0) - (all[a].t || 0); });
+        for (const k of keys.slice(30)) delete all[k];
+        localStorage.setItem(DIRECTOR_STORE_KEY, JSON.stringify(all));
+    } catch (e) { /* ignore */ }
+}
+// 缓存 key 用清理后的正文，避免清理旧 stage 标记导致 hash 变化、每次刷新都重跑
+function galDirectorCacheKey(idx, raw, swipe) {
+    const norm = String(raw || '')
+        .replace(/<!--\s*stage[\s\S]*?-->/gi, '')
+        .replace(/<stage\b[^>]*\/?>/gi, '')
+        .replace(/\s+/g, '');
+    return String(idx) + '§' + String(swipe || 0) + '§' + galHashStr(norm);
+}
+function galParseDirectorStages(raw) {
+    const out = {};
+    try {
+        let t = String(raw || '').trim();
+        t = t.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+        const a = t.indexOf('{');
+        const b = t.lastIndexOf('}');
+        if (a >= 0 && b > a) t = t.slice(a, b + 1);
+        const d = JSON.parse(t);
+        const arr = Array.isArray(d) ? d : (d.s || d.segments || d.stage || []);
+        for (const item of arr) {
+            let i, rawCast;
+            if (Array.isArray(item)) { i = Number(item[0]); rawCast = item[1]; }
+            else { i = Number(item && (item.i != null ? item.i : item.index)); rawCast = item && (item.c || item.cast); }
+            if (!Number.isFinite(i) || i < 0) continue;
+            const cast = [];
+            let target = '';
+            for (const e of (rawCast || [])) {
+                const nm = String((Array.isArray(e) ? e[0] : e && e.name) || '').trim();
+                if (!nm) continue;
+                const posRaw = Array.isArray(e) ? e[1] : (e && (e.pos != null ? e.pos : e.role));
+                const pos = Number(posRaw) === 1 ? 1 : (Number(posRaw) === 2 ? 2 : 0);
+                const stateRaw = Array.isArray(e) ? e[2] : e && e.state;
+                const emoRaw = Array.isArray(e) ? e[3] : e && e.emo;
+                const _st = String(stateRaw || '').toLowerCase();
+                const state = /nude|naked|undress|裸|脱/.test(_st) ? 'nude' : 'clothed';
+                const _ek = String(emoRaw || '').toLowerCase();
+                cast.push({
+                    name: nm,
+                    pos: pos,
+                    state: state,
+                    role: state === 'nude' ? 'participant' : 'observer',
+                    emo: GAL_PALETTE_BY_EN[_ek] || GAL_PALETTE_BY_ZH[String(emoRaw || '')] || null,
+                });
+                if (pos === 1 && !target) target = nm;
+            }
+            if (!target && cast.length) target = (cast.find(function (x) { return x.pos === 1; }) || cast[0]).name;
+            out[i] = { target: target, cast: cast };
+        }
+    } catch (e) { /* ignore */ }
+    return out;
+}
+
+async function galDirectorStages(st, raw) {
+    let _busyKey = '';
+    try {
+        if (!st || !raw) return null;
+        const key = galHashStr(String(raw).slice(0, 200) + '§' + String(raw).length);
+        _busyKey = key;
+        if (_directorStageCache[key]) return _directorStageCache[key];
+        // 同一条消息只允许一个导演请求在跑，避免多次 galLoad 触发多份不同结果
+        if (_directorBusy[key]) return null;
+        _directorBusy[key] = true;
+        const segs = galSegmentsFromRaw(raw);
+        if (!segs.length) return null;
+        const names = [];
+        const _userName = (function () { try { return String(ctx.name1 || '').trim(); } catch (e) { return ''; } })();
+        const add = function (n) {
+            n = String(n || '').trim();
+            if (n && n !== _userName && n !== '{{user}}' && names.indexOf(n) < 0) names.push(n);
+        };
+        try { (st.sceneCast || []).forEach(add); } catch (e) { /* ignore */ }
+        try { (st.spriteCast || []).forEach(add); } catch (e) { /* ignore */ }
+        try { (galGetSpeakers(st) || []).forEach(add); } catch (e) { /* ignore */ }
+        const lines = segs.map(function (s, i) {
+            return '[' + i + '] ' + galCleanText(s).replace(/\s+/g, ' ').trim();
+        }).join('\n');
+        const prompt = [
+            '【指令】可以简短思考语义，但最终只输出一行紧凑 JSON，不要解释、不要 Markdown、不要代码块。',
+            '任务：为 Galgame 正文分段配置立绘。只输出一行 JSON，无 Markdown、无代码块、无解释。',
+            '可用角色库：' + (names.length ? names.join('、') : '从正文提取') + '。严禁出现库外角色或本段未实际出场的人。',
+            '输出格式（定长数组，不要对象键）：',
+            '{"s":[[0,[["角色丙",1,"nude","panting"],["角色乙",2,"nude","embarrassment"],["角色甲",0,"clothed","neutral"]]],[1,[["角色丙",1,"nude","panting"],["角色乙",2,"nude","panting"]]]]}',
+            '每段格式：[段号, [[名字, 定位, 服装, 表情], ...]]。',
+            '定位：1=当前说话人(最多1个)，2=对话对象/视线焦点(最多1个)，0=在场旁观待命。',
+            '服装：nude=明确裸露/性行为；clothed=其他所有情况。',
+            '必须输出 0 到 ' + (segs.length - 1) + ' 的所有段号，严禁漏段。',
+            '每段只写实际在场的角色，最多3个；离开场景的人不要写。',
+            '如果说话人是对 {{user}} 说话，本段可以没有 2，但绝不能把 {{user}} 写进数组。',
+            'clothed 表情只能：neutral/joy/pride/embarrassment/surprise/annoyance。',
+            'nude 表情只能：arousal/panting/begging/daze/indulgence/climax/afterglow/exhaustion/satisfaction。',
+            '本段有明确裸露/性行为时，参与者只能从 nude 表情池选，禁止 neutral/joy/pride/embarrassment/surprise/annoyance；日常场景只能从 clothed 池选。',
+            '只要求定位 1 的主焦点角色相邻两段不要同一个表情；其他角色保持上一段，不要为了变化而改。',
+            '正文共 ' + segs.length + ' 段：',
+            lines,
+        ].join('\n');
+        try { galDiag('director_start', { segs: segs.length, names: names.length, model: String((settings() || {}).model || '') }); } catch (eD0) { /* ignore */ }
+        const _think = 'medium';
+        const rawOut = await callLLM(prompt, {
+            maxTokens: 32000,
+            timeout: 180,
+            disableThinking: false,
+            reasoningEffort: _think,
+            temperature: 0.1,
+        });
+        try { galDiag('director_raw', { len: String(rawOut || '').length, head: String(rawOut || '').replace(/\s+/g, ' ').slice(0, 120) }); } catch (eD1) { /* ignore */ }
+        try { st._directorRawHead = String(rawOut || '').slice(0, 4000); } catch (eD1b) { /* ignore */ }
+        const parsed = galParseDirectorStages(rawOut);
+        if (!Object.keys(parsed).length) return null;
+        // 白名单过滤 + 段数补齐 + 别名归一：导演漏段/写错名字时回退到上一段
+        const clean = {};
+        const canon = function (n) {
+            n = String(n || '').trim();
+            if (!n) return '';
+            for (const v of names) {
+                if (v === n) return v;
+                if (v.length > n.length && v.slice(-n.length) === n) return v;
+            }
+            return names.length ? '' : n;
+        };
+        let prev = parsed[0] || parsed[Object.keys(parsed)[0]] || null;
+        for (let i = 0; i < segs.length; i++) {
+            const src = parsed[i] || prev;
+            if (!src) continue;
+            const cast = [];
+            for (const e of (src.cast || [])) {
+                const nm = canon(e && e.name);
+                if (!nm || cast.some(function (x) { return x.name === nm; })) continue;
+                cast.push({ name: nm, pos: e.pos, state: e.state, role: e.role, emo: e.emo });
+                if (cast.length >= 3) break;
+            }
+            let tgt = canon(src.target);
+            if (!tgt || !cast.some(function (x) { return x.name === tgt; })) {
+                const nude = cast.find(function (x) { return x.role === 'participant'; });
+                tgt = nude ? nude.name : (cast[0] ? cast[0].name : '');
+            }
+            if (!cast.length) continue;
+            clean[i] = { target: tgt, cast: cast };
+            prev = clean[i];
+        }
+        if (!Object.keys(clean).length) return null;
+        try { galDiag('director_ok', { segments: Object.keys(clean).length, total: segs.length }); } catch (eD2) { /* ignore */ }
+        _directorStageCache[key] = clean;
+        return clean;
+    } catch (e) {
+        try { galDiag('director_fail', { err: String(e && e.message || e).slice(0, 160) }); } catch (eD3) { /* ignore */ }
+        try { console.debug('[命运织机] 导演标注失败：', String(e && e.message || e).slice(0, 120)); } catch (e2) { /* ignore */ }
+        return null;
+    } finally {
+        if (_busyKey) _directorBusy[_busyKey] = false;
+    }
+}
+
+// 舞台标记写在段落之后：按“标记前面的正文”把它对齐到对应分段
+function galMapStageTags(raw, segs) {
+    const map = {};
+    try {
+        const tags = galParseStageTags(raw);
+        if (!tags.length) return map;
+        const cleanSeg = (segs || []).map(function (s) {
+            return galCleanText(String(s || '').replace(/<!--[\s\S]*?-->/g, '')).replace(/\s+/g, ' ').trim();
+        });
+        let seq = 0;
+        for (const tag of tags) {
+            const before = String(raw || '').slice(0, tag.index || 0).replace(/<!--[\s\S]*?-->/g, '');
+            const tail = galCleanText(before).replace(/\s+/g, ' ').trim().slice(-80);
+            let idx = -1;
+            if (tail) {
+                for (let i = cleanSeg.length - 1; i >= 0; i--) {
+                    const cs = cleanSeg[i];
+                    if (!cs) continue;
+                    const a = tail.slice(-Math.min(40, cs.length));
+                    const b = cs.slice(-Math.min(40, tail.length));
+                    if (tail.endsWith(cs.slice(-24)) || cs.endsWith(a) || (a && b && (a === b))) { idx = i; break; }
+                }
+            }
+            if (idx < 0) idx = Math.min(seq, Math.max(0, cleanSeg.length - 1));
+            if (!map[idx]) map[idx] = tag;
+            seq = idx + 1;
+        }
+        // 没写标记的段沿用上一段；第一段之前没有标记时用第一个标记
+        let last = null;
+        for (let i = 0; i < cleanSeg.length; i++) {
+            if (map[i]) last = map[i];
+            else if (last) map[i] = last;
+        }
+        let first = null;
+        for (let i = 0; i < cleanSeg.length; i++) { if (map[i]) { first = map[i]; break; } }
+        if (first) for (let i = 0; i < cleanSeg.length; i++) { if (map[i]) break; map[i] = first; }
+    } catch (e) { /* ignore */ }
+    return map;
+}
+
 function galSegmentsFromRaw(raw) {
     let text = String(raw || '');
+    // 舞台标签不参与正文分段/显示
+    text = text.replace(/<!--\s*stage\b[\s\S]*?-->/gi, '').replace(/<stage\b[^>]*\/?>/gi, '').replace(/<stage\b[^>]*>[\s\S]*?<\/stage>/gi, '');
     // 先摘掉 report 块（兼容没闭合的：一直摘到结尾）
     text = text.replace(/<report[^>]*>[\s\S]*?(?:<\/report[^>]*>|$)/gi, '');
     // 提取 game 块：没闭合（生成被截断）时保留已写出来的正文
@@ -8713,6 +10227,14 @@ function galComputeSpeakers(segs, names) {
 function galSpeaker(segs, i, names) {
     const out = galComputeSpeakers(segs, names);
     return out[i] || '';
+}
+
+// 正文里显式写的【角色名】：“台词”优先级最高
+function galExplicitSpeaker(text) {
+    try {
+        const m = String(text || '').match(/【\s*([^】\n]{1,16}?)\s*】\s*[：:]/);
+        return m ? String(m[1] || '').trim() : '';
+    } catch (e) { return ''; }
 }
 
 
@@ -8967,6 +10489,18 @@ function galRender() {
     const hint = ov.querySelector('#ac-gal-hint');
     const choice = ov.querySelector('#ac-gal-choice');
     const input = ov.querySelector('#ac-gal-input');
+    // 等导演标注完成再出立绘/打字机，避免先拿旧标签乱套
+    if (st && st.directorPending) {
+        try {
+            if (txt) txt.innerHTML = '<div class="ac-gal-wait"><span class="ac-gal-spin"></span>🎬 导演标注中…（正文已生成，等织机 API 返回）</div>';
+            if (name) name.textContent = '';
+            if (hint) hint.textContent = '';
+            if (choice) { choice.classList.remove('on'); choice.innerHTML = ''; }
+            if (input) input.classList.remove('on');
+            galUpdateStopBtn();
+        } catch (e) { /* ignore */ }
+        return;
+    }
     if (!st || !st.segs.length) {
         const lastMsg = (function () { try { return galLastAiMessage(); } catch (e) { return null; } })();
         const trunc = (function () { try { return galLastAiTruncated(); } catch (e) { return false; } })();
@@ -9013,12 +10547,18 @@ function galRender() {
     const speakers = galGetSpeakers(st);
     const speaker = speakers[i] || '';
     // 当前场景立绘名单（两个 --- 之间会说话的角色），必须在情绪时间轴之前算好
+    // 同一场景内缓存名单/主体：不要每点一段就换人、换位置
+    const _sceneStart = galSceneStartIndex(st, i);
     try {
-        st.sceneCast = galSceneCastFor(st, speakers, i);
-        st.spriteCast = st.sceneCast.slice();
-        st.lastSpeaker = st.spriteCast[0] || '';
+        if (st.sceneAnchor !== _sceneStart || !Array.isArray(st.sceneCast)) {
+            st.sceneAnchor = _sceneStart;
+            st.sceneCast = galSceneCastFor(st, speakers, _sceneStart);
+            st.sceneTarget = '';
+        }
+        if (!Array.isArray(st.spriteCast) || !st.spriteCast.length) st.spriteCast = st.sceneCast.slice(0, 3);
+        if (!st.lastSpeaker) st.lastSpeaker = st.sceneCast[0] || '';
     } catch (e) { /* ignore */ }
-    if (name) name.textContent = speaker ? ('【' + speaker + '】') : '';
+    if (name) name.textContent = (speaker && settings().hideGalSpeaker === false) ? ('【' + speaker + '】') : '';
     // 表情时间轴：本地先出图，AI 整条消息一次标注后覆盖
     st.triggeredBeats = {};
     st.lastEmoAt = 0;
@@ -9031,16 +10571,242 @@ function galRender() {
 
     const _tl = (function () { try { return galEnsureTimeline(st, speakers); } catch (e) { return null; } })();
     const _info = _tl && _tl.byIdx ? _tl.byIdx[i] : null;
+    const _scope = (function () { try { return String(settings().vnEmoScope || 'segment'); } catch (e) { return 'segment'; } })();
     let _emoSpeaker = (_info && _info.speaker) || speaker || st.lastSpeaker || '';
+    // 显式【角色名】：“台词”优先，避免说话人解析晚一步时把上一段的人当主位
+    try {
+        const _exp = galExplicitSpeaker(st.segs[i]);
+        if (_exp) {
+            _emoSpeaker = _exp;
+            if (!Array.isArray(st.sceneCast)) st.sceneCast = [];
+            if (st.sceneCast.indexOf(_exp) < 0) st.sceneCast.push(_exp);
+        }
+    } catch (e) { /* ignore */ }
     try {
         if (st.sceneCast && st.sceneCast.length && _emoSpeaker && st.sceneCast.indexOf(_emoSpeaker) < 0) _emoSpeaker = st.sceneCast[0] || '';
     } catch (e) { /* ignore */ }
+    // 旁白段没有明确说话人时，用当前在场角色/上一说话人，保证叙事也能驱动立绘表情
+    if (!_emoSpeaker) {
+        try {
+            const _cast = (st.sceneCast && st.sceneCast.length) ? st.sceneCast : (Array.isArray(st.spriteCast) ? st.spriteCast : []);
+            _emoSpeaker = String(st.lastSpeaker || (_cast.length ? _cast[_cast.length - 1] : '') || '');
+        } catch (e) { /* ignore */ }
+    }
+    if (_scope === 'segment') {
+        // 同一场景内固定主体；只有当前段句首明确换人时才更新（不是每句都乱换）
+        try {
+            const _rawNow = String((st.segs && st.segs[i]) || '');
+            const _headNow = _rawNow.slice(0, 20);
+            for (const _n of (st.sceneCast || [])) {
+                const _p = _headNow.indexOf(_n);
+                if (_p >= 0 && _p <= 6) { st.sceneTarget = _n; break; }
+            }
+        } catch (eH2) { /* ignore */ }
+        if (st.sceneTarget) {
+            _emoSpeaker = st.sceneTarget;
+        } else {
+            try {
+                const _tgt = galSegmentTarget(_tl, i, st);
+                if (_tgt) { _emoSpeaker = _tgt; st.sceneTarget = _tgt; }
+            } catch (e) { /* ignore */ }
+        }
+    }
+    // 3 个槽位：当前主体必在，新出场的人顶替最久没活跃的
+    st.spriteCast = galActiveSlots(st, st.sceneCast, _emoSpeaker, i);
+    // 主模型舞台标签：优先按标签的 target/cast/role 渲染
+    st.nsfwScene = false;
+    const _stage = (st.directorTags && st.directorTags[i]) ||
+        (!st.directorPending ? (st.stageTags && st.stageTags[i]) : null) || null;
+    st.stageRoles = null;
+    st.stageEmo = null;
+    st.stageStates = null;
+    st.stagePos = null;
+    st.stageMainEmo = null;
+    if (_stage) {
+        st.spriteEmo = {};
+        try {
+        const valid = [];
+        const addValid = function (n) { n = String(n || '').trim(); if (n && valid.indexOf(n) < 0) valid.push(n); };
+        (st.sceneCast || []).forEach(addValid);
+        (st.spriteCast || []).forEach(addValid);
+        (st.segs ? (galGetSpeakers(st) || []) : []).forEach(addValid);
+        (state.galNames || []).forEach(addValid);
+        const roles = {};
+        const emos = {};
+        const states = {};
+        const poss = {};
+        const cast = [];
+        for (const entry of (_stage.cast || [])) {
+            let nm = String(entry.name || '').trim();
+            if (!nm) continue;
+            // 别名归一：小满/夏小满
+            for (const v of valid) {
+                if (v !== nm && v.length > nm.length && v.slice(-nm.length) === nm) { nm = v; break; }
+            }
+            if (valid.length && valid.indexOf(nm) < 0) continue;
+            if (cast.indexOf(nm) < 0) cast.push(nm);
+            states[nm] = entry.state || (entry.role === 'participant' ? 'nude' : 'clothed');
+            roles[nm] = entry.role || (states[nm] === 'nude' ? 'participant' : 'observer');
+            poss[nm] = entry.pos === 1 ? 1 : (entry.pos === 2 ? 2 : 0);
+            if (entry.emo) emos[nm] = entry.emo;
+            // 明确 nude 但模型给了日常表情时，换成 arousal，避免“脱了还穿常态”
+            if (entry.state === 'nude' && (!emos[nm] || GAL_NSFW_POOL.indexOf(galBeatEmoToEn(emos[nm])) < 0)) {
+                emos[nm] = GAL_PALETTE_BY_EN.arousal;
+            }
+        }
+        let tgt = String(_stage.target || '').trim();
+        // 文本已经明确处于 NSFW 参与/脱衣状态时，纠正模型误标的 observer
+        let _sceneNsfw = false;
+        const _isDirectorStage = !!(st.directorTags && st.directorTags[i]);
+        try {
+            const _segText = String(st.segs[i] || '');
+            _sceneNsfw = GAL_NSFW_STRONG_RE.test(_segText) || GAL_NSFW_CONTEXT_RE.test(_segText);
+            const _undress = /衣服.{0,8}(全脱|脱光|脱了|脱掉)|全裸|赤裸|一丝不挂|脱得精光/.test(_segText);
+            for (const nm of cast) {
+                // 导演标注已经是完整判断，不再用本地正则去推翻 observer
+                const _isNsfwPart = !_isDirectorStage && (galIsNsfwParticipant(nm, _segText, st) ||
+                    (_undress && (_segText.indexOf(nm) >= 0 || tgt === nm)));
+                if (roles[nm] === 'observer' && _isNsfwPart) {
+                    roles[nm] = 'participant';
+                }
+                if (roles[nm] === 'participant' && (_sceneNsfw || states[nm] === 'nude' || _isNsfwPart) &&
+                    (!emos[nm] || GAL_NSFW_POOL.indexOf(galBeatEmoToEn(emos[nm])) < 0)) {
+                    emos[nm] = GAL_PALETTE_BY_EN.arousal;
+                }
+            }
+        } catch (eU) { /* ignore */ }
+        st.nsfwScene = !!(_sceneNsfw || Object.keys(states).some(function (n) { return states[n] === 'nude'; }));
+        // 主模型常把 {{user}}（玩家）当 target；用户没有立绘时，主画面交给参与者
+        try {
+            const _userName = String(ctx.name1 || '');
+            if (tgt && _userName && tgt === _userName) {
+                const _p = cast.find(function (n) { return roles[n] === 'participant'; });
+                if (_p) tgt = _p;
+            }
+        } catch (eT2) { /* ignore */ }
+        if (tgt) {
+            for (const v of valid) {
+                if (v !== tgt && v.length > tgt.length && v.slice(-tgt.length) === tgt) { tgt = v; break; }
+            }
+            if (!valid.length || valid.indexOf(tgt) >= 0) {
+                if (cast.indexOf(tgt) < 0) cast.unshift(tgt);
+                if (!roles[tgt]) roles[tgt] = 'observer';
+                _emoSpeaker = tgt;
+            }
+        }
+        // 每段只让主说话人的表情变化；配角冻结在“上一次当主位时”的表情
+        try {
+            const _stageMainEntry = Array.isArray(_stage.cast)
+                ? _stage.cast.find(function (e) { return e && e.pos === 1; })
+                : null;
+            let _stageMain = _stageMainEntry ? String(_stageMainEntry.name || '') : '';
+            if (!_stageMain) _stageMain = String(_emoSpeaker || tgt || '');
+            if (_stageMainEntry && _stageMain) _emoSpeaker = _stageMain;
+            const _un = String(ctx.name1 || '');
+            if (_un && _stageMain === _un) {
+                _stageMain = cast.find(function (n) { return n !== _un; }) || '';
+            }
+            const _sideEmoFor = function (nm) {
+                for (let j = i - 1; j >= 0; j--) {
+                    const tag = st.directorTags && st.directorTags[j];
+                    if (!tag || !Array.isArray(tag.cast)) continue;
+                    const e = tag.cast.find(function (x) { return x && x.name === nm; });
+                    if (e && e.pos === 1 && e.emo) return e.emo;
+                }
+                for (let j = i - 1; j >= 0; j--) {
+                    const tag = st.directorTags && st.directorTags[j];
+                    if (!tag || !Array.isArray(tag.cast)) continue;
+                    const e = tag.cast.find(function (x) { return x && x.name === nm; });
+                    if (e && e.emo) return e.emo;
+                }
+                return null;
+            };
+            const _stageText = String((st.segs && st.segs[i]) || '');
+            for (const nm of cast) {
+                if (nm === _stageMain) {
+                    if (st.nsfwScene) emos[nm] = galNsfwEmotionFor(_stageText, emos[nm] && emos[nm].en);
+                    continue;
+                }
+                const _keep = _sideEmoFor(nm);
+                if (_keep) emos[nm] = _keep;
+                if (st.nsfwScene) {
+                    const _en = galBeatEmoToEn(emos[nm]);
+                    if (GAL_NSFW_POOL.indexOf(_en) < 0) emos[nm] = GAL_PALETTE_BY_EN.arousal;
+                }
+            }
+        } catch (eLock) { /* ignore */ }
+        // 立绘槽位保持稳定：舞台标记只改表情/角色，不每段重排 3 个槽位
+        try {
+            const _pool = (st.spriteCast || []).slice();
+            for (const n of cast) { if (n && _pool.indexOf(n) < 0) _pool.push(n); }
+            for (const n of (st.sceneCast || [])) { if (n && _pool.indexOf(n) < 0) _pool.push(n); }
+            st.spriteCast = galActiveSlots(st, _pool, _emoSpeaker, i);
+        } catch (eSlot) { /* ignore */ }
+        for (const nm of Object.keys(emos)) {
+            st.spriteEmo[nm] = emos[nm];
+            if (roles[nm] === 'observer' && GAL_NSFW_POOL.indexOf(galBeatEmoToEn(emos[nm])) >= 0) {
+                st.spriteEmo[nm] = galDailyEmotion(st.segs[i]);
+            }
+        }
+        st.stageRoles = roles;
+        st.stageEmo = emos;
+        st.stageStates = states;
+        st.stagePos = poss;
+        st.stageMainEmo = emos[_emoSpeaker] || null;
+        } catch (eStage) { st.stageRoles = null; st.stageEmo = null; st.stageStates = null; st.stagePos = null; st.stageMainEmo = null; }
+    }
     if (_info && _info.beats.length) {
-        const _scope = (function () { try { return String(settings().vnEmoScope || 'segment'); } catch (e) { return 'segment'; } })();
         if (_scope === 'segment') {
-            let _emoSeg = null;
-            try { _emoSeg = galSegmentEmotion(_tl, i); } catch (e) { _emoSeg = null; }
-            try { galApplyBeatEmotion(_emoSpeaker, _emoSeg || galBeatEmo(_tl, i, _info.beats.length - 1), st.segs[i]); } catch (e) { /* ignore */ }
+            let _emoSeg = st.stageMainEmo || null;
+            try {
+                const _txtNow = String(st.segs[i] || '');
+                let _cand = null;
+                const _aiNow = _tl && _tl.segAi && _tl.segAi[i];
+                if (_aiNow && _aiNow.en) _cand = GAL_PALETTE_BY_EN[_aiNow.en] || null;
+                if (!_cand) _cand = galProjectEmotion(galSpriteEmotion(_txtNow), _txtNow);
+                const _stageRole = st.stageRoles && st.stageRoles[_emoSpeaker];
+                const _isLocalPart = galIsNsfwParticipant(_emoSpeaker, _txtNow, st);
+                const _roleNow = (_stageRole === 'participant' || _isLocalPart) ? 'participant' : 'observer';
+                const _stageNude = !!(st.stageStates && st.stageStates[_emoSpeaker] === 'nude');
+                const _stageClothed = !!(st.stageStates && st.stageStates[_emoSpeaker] === 'clothed');
+                const _allowNsfw = !_stageClothed && _roleNow === 'participant' &&
+                    (_stageNude || _isLocalPart || GAL_NSFW_STRONG_RE.test(_txtNow) || GAL_NSFW_CONTEXT_RE.test(_txtNow));
+                if (_cand && !_allowNsfw && GAL_NSFW_POOL.indexOf(_cand.en) >= 0) {
+                    _cand = galDailyEmotion(_txtNow);
+                }
+                if (!_cand) _cand = st.stageMainEmo || galSegmentEmotion(_tl, i);
+                // 导演优先：相邻两段不能同表情，NSFW 参与者不能落回日常表情
+                let _cur = null;
+                const _prevTag = st.directorTags && st.directorTags[i - 1];
+                if (_prevTag && Array.isArray(_prevTag.cast) && _prevTag.target) {
+                    const _pe = _prevTag.cast.find(function (x) { return x && x.name === _prevTag.target; });
+                    if (_pe && _pe.emo) _cur = _pe.emo;
+                }
+                if (!_cur) _cur = st.stageMainEmo || null;
+                if (_cur && !_allowNsfw && GAL_NSFW_POOL.indexOf(galBeatEmoToEn(_cur)) >= 0) {
+                    _cur = galDailyEmotion(_txtNow);
+                }
+                if (_allowNsfw && _cand && GAL_NSFW_POOL.indexOf(_cand.en) < 0 &&
+                    !/^(fear|embarrassment|annoyance|sadness)$/.test(_cand.en)) {
+                    _cand = GAL_PALETTE_BY_EN.arousal;
+                }
+                const _prevFinal = st._lastFinalMain;
+                if (_cand && _prevFinal && _cand.en === _prevFinal.en) {
+                    _cand = galNextEmotionFor(_prevFinal.en, _allowNsfw ? 'participant' : 'observer');
+                }
+                if (_cand) {
+                    _emoSeg = _cand;
+                    st._emoCurrent = _cand;
+                    st._lastFinalMain = _cand;
+                    st._lastEmo = st._lastEmo || {};
+                    st._lastEmo[_emoSpeaker] = _cand;
+                } else if (_cur) {
+                    _emoSeg = _cur;
+                }
+            } catch (e) { /* ignore */ }
+            try { galApplyBeatEmotion(_emoSpeaker, _emoSeg || galBeatEmo(_tl, i, _info.beats.length - 1), st.segs[i], !!st.stageMainEmo); } catch (e) { /* ignore */ }
+            // 有段尾舞台标记时，不再让旧的逐段语义 AI 覆盖标记结果
+            if (!_stage) { try { galSegmentEmotionAi(_tl, i, st); } catch (e) { /* ignore */ } }
             st.lastBeatSeg = i;
             st.lastBeatBi = -1;
         } else {
@@ -9050,7 +10816,12 @@ function galRender() {
             st.lastBeatBi = _bi;
         }
     } else {
-        try { galUpdateSprite(speaker, st.segs[i], !speaker); } catch (e) { /* ignore */ }
+        try {
+            const _fbText = String(st.segs[i] || '');
+            const _fbEmo = st.stageMainEmo || galProjectEmotion(galSpriteEmotion(_fbText), _fbText);
+            if (_emoSpeaker) galApplyBeatEmotion(_emoSpeaker, _fbEmo, _fbText, !!st.stageMainEmo);
+            else galUpdateSprite(speaker, _fbText, !speaker, _fbEmo);
+        } catch (e) { /* ignore */ }
     }
     try {
         const _segIdx = i;
@@ -9058,7 +10829,11 @@ function galRender() {
     } catch (e) { /* ignore */ }
     try { galApplyEnvIfNeeded(); } catch (e) { /* ignore */ }
     if (txt) {
-        const rawSeg = galStripSpeakerTag(String(st.segs[i] || ''));
+        let rawSeg = galStripSpeakerTag(String(st.segs[i] || ''));
+        if (settings().hideGalSpeaker !== false) {
+            const _hideNames = [_emoSpeaker, speaker, _info && _info.speaker].concat(st.sceneCast || [], st.spriteCast || []);
+            rawSeg = galHideSpeakerLabels(rawSeg, _hideNames);
+        }
         const isSceneBreak = galIsSceneBreakSeg(String(st.segs[i] || ''));
         const sfx = isSceneBreak ? null : rawSeg.match(/^\s*(#{3,4})\s*\*?\s*([\s\S]*?)\s*\*?\s*$/);
         txt.classList.toggle('ac-gal-sfx', !!sfx);
@@ -9121,6 +10896,28 @@ function galRender() {
     if (input) input.classList.toggle('on', last && !_generating);
 }
 
+// 清掉旧版舞台标记：它们既占主模型上下文，又可能教模型继续写
+function galStripLegacyStageTags() {
+    try {
+        const chat = (ctx.chat || []);
+        let changed = 0;
+        for (const m of chat) {
+            if (!m || !m.mes) continue;
+            const before = String(m.mes);
+            let after = before.replace(/<!--\s*stage[\s\S]*?-->/gi, '').replace(/<stage\b[^>]*\/?>/gi, '');
+            if (after !== before) {
+                m.mes = after.replace(/\n{3,}/g, '\n\n').trim();
+                changed++;
+            }
+        }
+        if (changed) {
+            try { if (typeof ctx.saveChat === 'function') ctx.saveChat(); } catch (e) { /* ignore */ }
+            try { galDiag('legacy_stage_tags_removed', { messages: changed }); } catch (e) { /* ignore */ }
+        }
+        return changed;
+    } catch (e) { return 0; }
+}
+
 function galLoad() {
     if (!galChatAlive()) {
         state.gal = null;
@@ -9128,6 +10925,7 @@ function galLoad() {
         return;
     }
     try {
+        try { galStripLegacyStageTags(); } catch (eStrip) { /* ignore */ }
         const book = (typeof effectiveBook === 'function') ? effectiveBook() : null;
         if (!state.dirCache || (book && state.dirCache.book !== book)) {
             refreshDirCache(book || undefined).then(function () { try { if (state.gal) galRender(); } catch (e) { /* ignore */ } }).catch(function () { /* ignore */ });
@@ -9143,19 +10941,53 @@ function galLoad() {
         }
     } catch (e) { /* ignore */ }
     // 生成中（已发送、等 AI 正文）：交给 galStreamTick 驱动，galLoad 不要重置状态
-    if (state.gal && state.gal.awaiting) { try { galStartExternalWatch(); } catch (e) { /* ignore */ } return; }
+    if (state.gal && state.gal.awaiting) {
+        // 防御：生成其实已经结束、正文也已经进聊天了，但 awaiting 还卡着 → 直接按完成渲染
+        // （否则会出现聊天区已有完整正文，Galgame 还停在「AI 正在写…」）
+        let _doneBody = false;
+        try {
+            const _l0 = galLastAiMessage();
+            _doneBody = !!(_l0 && galSegmentsFromRaw(_l0.mes).length);
+        } catch (e) { /* ignore */ }
+        const _stillGen = (function () {
+            try {
+                if (state.gal && state.gal.quietGen) return false;
+                return galIsMainGenRunning() || galIsActuallyGenerating();
+            } catch (e) { return false; }
+        })();
+        if (!_stillGen) {
+            state.gal.awaiting = false;
+            state.gal.regenSelf = false;
+            state.gal.busy = false;
+            state.gal.sent = false;
+            state.gal.mainGen = false;
+            state.gal.sendMesIndex = -1;
+            try { galStopPolling(); } catch (e) { /* ignore */ }
+            try { galStopExternalWatch(); } catch (e) { /* ignore */ }
+            try { galUpdateStopBtn(); } catch (e) { /* ignore */ }
+        } else {
+            try { galStartExternalWatch(); } catch (e) { /* ignore */ }
+            return;
+        }
+    }
     // 外部主生成（用户从聊天区触发）进行中：显示等待动画并持续跟踪
     if (galIsMainGenRunning()) {
         const stG = state.gal || (state.gal = {});
+        try { stG.externalGen = true; galSetSendLock(true); } catch (e) { /* ignore */ }
         try { galStartExternalWatch(); } catch (e) { /* ignore */ }
         const segsNow = (function () { const l = galLastAiMessage(); return l ? galSegmentsFromRaw(l.mes) : []; })();
-        if (!segsNow.length) {
+        // 发送后、新 AI 消息还没出现时，不要继续显示上一条旧正文（否则会看到「输入了新的，画面还是旧的」并反复闪）
+        const _lastNow = galLastAiMessage();
+        const _idxNow = _lastNow ? (ctx.chat || []).indexOf(_lastNow) : -1;
+        const _sentIdx = Number(stG.sendMesIndex == null ? -1 : stG.sendMesIndex);
+        const _waitingNew = _sentIdx >= 0 && _idxNow <= _sentIdx;
+        if (!segsNow.length || _waitingNew) {
             const txt0 = document.getElementById('ac-gal-text');
             const nm0 = document.getElementById('ac-gal-name');
-            if (txt0) txt0.innerHTML = galWaitingHtml('AI 正在写…');
+            if (txt0) txt0.innerHTML = galWaitingHtml(_waitingNew ? '等 AI 开始写这一段…' : 'AI 正在写…');
             if (nm0) nm0.textContent = '';
             try { galHideInteractions(); } catch (e) { /* ignore */ }
-            try { galHint('✍️ AI 正在写…', true); } catch (e) { /* ignore */ }
+            try { galHint('✍️ 已发送，等 AI 写新正文…', true); } catch (e) { /* ignore */ }
             try { galUpdateStopBtn(); } catch (e) { /* ignore */ }
             return;
         }
@@ -9168,7 +11000,7 @@ function galLoad() {
     const swipe = last ? Number(last.swipe_id || 0) : 0;
     const head = segs.length ? galCleanText(segs[0]).slice(0, 20) : '';
     if (!state.gal || prevIdx !== idx || state.gal.sent) {
-        state.gal = { segs: segs, i: 0, mesIndex: idx, name: '', sent: false, busy: false, awaiting: false, awaitingAt: 0, sendMesIndex: -1, lastLen: -1, swipeId: swipe, firstHead: head, speakers: null, speakersFor: null, truncated: _truncated, chatKey: (function () { try { return chatKey(); } catch (e) { return ''; } })() };
+        state.gal = { segs: segs, i: 0, mesIndex: idx, name: '', sent: false, busy: false, awaiting: false, awaitingAt: 0, sendMesIndex: -1, lastLen: -1, swipeId: swipe, firstHead: head, speakers: null, speakersFor: null, truncated: _truncated, stageTags: galMapStageTags(last ? last.mes : '', segs), directorTags: null, directorFor: '', directorPending: false, directorFailed: false, chatKey: (function () { try { return chatKey(); } catch (e) { return ''; } })() };
     } else {
         // 滑动重生成 / 内容整体变化 → 回到第一段
         if (state.gal.swipeId !== swipe || (state.gal.firstHead && head && state.gal.firstHead !== head)) {
@@ -9178,6 +11010,7 @@ function galLoad() {
         }
         state.gal.segs = segs;
         state.gal.truncated = _truncated;
+        state.gal.stageTags = galMapStageTags(last ? last.mes : '', segs);
         state.gal.speakers = null;
         if (state.gal.i > segs.length - 1) state.gal.i = Math.max(0, segs.length - 1);
     }
@@ -9185,6 +11018,50 @@ function galLoad() {
     try {
         // （评审清理：原此处有一段查找首个角色名后赋空值的死代码，已删）
     } catch (e) { /* ignore */ }
+    // 正文完成后，让 FateLoom 自己的 API 单独做一次整条回复的导演标注
+    try {
+        const _dkey = String(idx) + '§' + String(last ? last.mes || '' : '').length;
+        const _storeKey = galDirectorCacheKey(idx, last ? last.mes : '', swipe);
+        if (last && state.gal && state.gal.directorFor !== _dkey && !galIsActuallyGenerating()) {
+            const _saved = galDirectorStoreRead(_storeKey);
+            if (_saved) {
+                state.gal.directorFor = _dkey;
+                state.gal.directorTags = _saved;
+                state.gal.directorPending = false;
+                state.gal.directorFailed = false;
+                try { galDiag('director_cached', { segments: Object.keys(_saved).length }); } catch (eDc) { /* ignore */ }
+                galRender();
+                return;
+            }
+            try { galDiag('director_cache_miss', { idx: idx, swipe: swipe }); } catch (eDm) { /* ignore */ }
+            state.gal.directorFor = _dkey;
+            state.gal.directorTags = null;
+            state.gal.directorPending = true;
+            state.gal.directorFailed = false;
+            const _stRef = state.gal;
+            galDirectorStages(_stRef, last.mes).then(function (map) {
+                try {
+                    if (!state.gal || state.gal !== _stRef || state.gal.directorFor !== _dkey) return;
+                    state.gal.directorPending = false;
+                    if (map) {
+                        state.gal.directorTags = map;
+                        galDirectorStoreWrite(_storeKey, map);
+                    } else {
+                        state.gal.directorFailed = true;
+                    }
+                    galRender();
+                } catch (e) { /* ignore */ }
+            }).catch(function () {
+                try {
+                    if (state.gal && state.gal === _stRef && state.gal.directorFor === _dkey) {
+                        state.gal.directorPending = false;
+                        state.gal.directorFailed = true;
+                        galRender();
+                    }
+                } catch (e) { /* ignore */ }
+            });
+        }
+    } catch (eD) { /* ignore */ }
     galRender();
 }
 
@@ -9233,6 +11110,13 @@ function galClose() {
     if (ov) ov.classList.remove('on');
     try { refreshGalModeUI(); } catch (e) { /* ignore */ }
     try { galClearSprite(); } catch (e) { /* ignore */ }
+    // 选人面板恢复原层级/收起
+    try {
+        const mini = document.getElementById('ac-mini');
+        if (mini) mini.style.zIndex = '';
+        const mb = document.getElementById('ac-mini-body');
+        if (mb) mb.style.display = 'none';
+    } catch (e) { /* ignore */ }
     const openBtn = document.getElementById('ac-gal-open');
     if (openBtn) openBtn.classList.toggle('on', !!settings().vnMode && galChatAlive());
 }
@@ -9280,8 +11164,13 @@ function galUpdateStopBtn() {
     // 避免它们跑的时候 Galgame 右上角误显示「终止生成」
     let mainGen = false;
     try { mainGen = !!(document.body && document.body.dataset && document.body.dataset.generating === 'true') && galIsActuallyGenerating(); } catch (e) { /* ignore */ }
+    // 静默生成（SP-数据库/记忆库）不算主生成，不要显示「终止生成」
+    try { if (state.gal && state.gal.quietGen) { mainGen = false; } } catch (e) { /* ignore */ }
     const show = mine || mainGen;
     b.style.display = show ? '' : 'none';
+    // 生成期间禁用「重roll」，避免连点导致二次生成
+    const rb = document.getElementById('ac-gal-reroll');
+    if (rb) { rb.disabled = show; rb.style.opacity = show ? '.5' : ''; }
 }
 
 // 删除「发送之后新增、但没生成完」的那条 AI 消息（终止/失败时用）
@@ -9400,6 +11289,20 @@ function galCloseBacklog() {
     if (panel) panel.classList.remove('on');
 }
 
+// ── Galgame 内打开「选人/出场」面板：复用织机的角色清单 ──
+function galOpenCastPicker() {
+    try {
+        ensureMini();
+        const d = document.getElementById('ac-mini');
+        const b = document.getElementById('ac-mini-body');
+        if (!d || !b) return;
+        d.style.zIndex = '100020';   // 盖在 Galgame 全屏层上面
+        b.style.display = 'flex';
+        renderMini(true);
+        renderDirStatus();
+    } catch (e) { /* ignore */ }
+}
+
 // ── 内置「人物变化」面板：每张卡片上面是变化，下面是名字 ──
 function galOpenCharState() {
     const panel = document.getElementById('ac-gal-charstate-panel');
@@ -9495,7 +11398,11 @@ function galStartPolling() {
 }
 // 是否「真正的主生成」在跑（#mes_stop 可见 + body.dataset.generating）
 function galIsMainGenRunning() {
-    try { return !!(document.body && document.body.dataset && document.body.dataset.generating === 'true') && galIsActuallyGenerating(); } catch (e) { return false; }
+    try {
+        // SP-数据库 / 记忆库的静默生成不算主生成，不能让它把 Galgame 卡在「AI 正在写…」
+        if (state.gal && state.gal.quietGen) return false;
+        return !!(document.body && document.body.dataset && document.body.dataset.generating === 'true') && galIsActuallyGenerating();
+    } catch (e) { return false; }
 }
 // 外部主生成监听：用户从聊天区/其它按钮触发了生成，Galgame 也要跟着更新
 let _galExtPoll = null;
@@ -9610,6 +11517,7 @@ async function galStreamTick() {
                     st.rerolling = false;
                     st.sent = false;
                     st.busy = false;
+                    try { const sb = document.getElementById('ac-gal-send'); if (sb) sb.disabled = false; } catch (e) { /* ignore */ }
                     if (state.autoReroll) state.autoReroll.inFlight = false;
                     galStopPolling();
                     galUpdateStopBtn();
@@ -9624,6 +11532,7 @@ async function galStreamTick() {
             st.awaiting = false;
             st.sent = false;
             st.busy = false;
+            try { const sb = document.getElementById('ac-gal-send'); if (sb) sb.disabled = false; } catch (e) { /* ignore */ }
             st.mainGen = false;
             galStopPolling();
             galUpdateStopBtn();
@@ -9737,6 +11646,32 @@ function galClickRegenerate() {
     return false;
 }
 
+// 手动重roll：自动重roll 默认关闭后，由 Galgame 顶部按钮触发
+function galManualReroll() {
+    try {
+        const ov = document.getElementById('ac-gal-overlay');
+        if (!ov || !ov.classList.contains('on')) return;
+        if (!galChatAlive()) { toast('先打开一个聊天', null, 2500); return; }
+        if (galIsActuallyGenerating() || galIsMainGenRunning()) {
+            toast('AI 还在写，先等它写完，或点「终止生成」', null, 3000);
+            return;
+        }
+        const st = state.gal || (state.gal = {});
+        if (st.rerolling) { toast('正在重roll，稍等…', null, 2200); return; }
+        const chat = (live().chat || []);
+        const last = chat[chat.length - 1];
+        if (last && last.is_user) {
+            // 最后一条是用户消息 → 生成回复，而不是重roll
+            galBeginAutoRegenUI('trigger');
+            galRunSlashFix('/trigger await=true', function () { try { galClickSend(); } catch (e) { /* ignore */ } });
+            return;
+        }
+        if (!galLastAiMessage()) { toast('还没有可重roll的 AI 回复', null, 2500); return; }
+        galBeginAutoRegenUI('reroll');
+        galRunSlashFix('/regenerate await=true', function () { try { galClickRegenerate(); } catch (e) { /* ignore */ } });
+    } catch (e) { /* ignore */ }
+}
+
 // 续写最后一条 AI 回复（用于生成被截断 / 只有剧情规划的情况）
 function galContinueLast() {
     try {
@@ -9831,6 +11766,18 @@ function galScheduleAutoFix(delay) {
 }
 
 // 清掉「等待 AI 生成」状态：否则 galLoad 会提前 return，画面永远停在「AI 正在写…」
+function galSetSendLock(on) {
+    try {
+        const st = state.gal;
+        if (!st) return;
+        st.sent = !!on;
+        st.awaiting = !!on;
+        st.busy = !!on;
+        if (!on) st.sending = false;
+        const sb = document.getElementById('ac-gal-send');
+        if (sb) sb.disabled = !!on;
+    } catch (e) { /* ignore */ }
+}
 function galClearAwaiting() {
     try { galStopPolling(); } catch (e) { /* ignore */ }
     try {
@@ -9843,9 +11790,11 @@ function galClearAwaiting() {
             st.quietGen = false;
             st.genStarted = false;
             st.regenSelf = false;
+            st.externalGen = false;
             st.sendMesIndex = -1;
         }
     } catch (e) { /* ignore */ }
+    try { const sb = document.getElementById('ac-gal-send'); if (sb) sb.disabled = false; } catch (e) { /* ignore */ }
     try { galUpdateStopBtn(); } catch (e) { /* ignore */ }
 }
 
@@ -9938,7 +11887,7 @@ function galStallFix() {
         const ar = state.autoReroll = state.autoReroll || {};
         if (ar.stopping) return;
         ar.stopping = true;
-        const stall = Math.max(5, Math.min(10, Number(settings().vnStallSeconds) || 10));
+        const stall = Math.max(30, Math.min(120, Number(settings().vnStallSeconds) || 30));
         try { toast('连续 ' + stall + ' 秒没有新字，判定卡住：停止后重新生成…', null, 4000); } catch (e) { /* ignore */ }
         try { if (state.gal) state.gal.rerolling = true; } catch (e) { /* ignore */ }
         try {
@@ -9996,15 +11945,18 @@ function galAutoFixTick() {
             try {
                 const el = document.querySelector('#chat .mes.last_mes');
                 const bodyEl = el ? el.querySelector('.mes_text') : null;
-                const bodyLen = bodyEl ? String(bodyEl.textContent || '').trim().length : 0;
+                const bodyText = bodyEl ? String(bodyEl.textContent || '').trim() : '';
+                const bodyLen = bodyText.length;
+                // 正文已经有收尾标签（</game> 等）时，不要再因为“思考阶段没新字”触发重roll
+                const looksComplete = /<\/game>|<\/report_nya~>|<\/details>\s*$/i.test(bodyText);
                 const reasonEl = el ? el.querySelector('.mes_reasoning, .reasoning, [class*="reasoning"]') : null;
                 const reasonLen = reasonEl ? String(reasonEl.textContent || '').length : 0;
                 const domLen = (el ? String(el.textContent || '').length : 0) + reasonLen;
                 const now = Date.now();
                 const lastTok = Number(state.lastTokenAt || 0);
-                const stallMs = Math.max(5, Math.min(10, Number(settings().vnStallSeconds) || 10)) * 1000;
-                if (bodyLen <= 0) {
-                    // 正文一个字都还没出来 = 还在思考/刚开始，重置计时，不判定
+                const stallMs = Math.max(30, Math.min(120, Number(settings().vnStallSeconds) || 30)) * 1000;
+                if (bodyLen <= 0 || looksComplete) {
+                    // 正文还没出，或已经有完整收尾：都不算卡住
                     ar0.domLen = domLen; ar0.domAt = now; ar0.stallAt = 0;
                 } else if (ar0.domLen !== domLen || lastTok > (ar0.domAt || 0)) {
                     ar0.domLen = domLen;
@@ -10042,7 +11994,7 @@ function galAutoFixTick() {
         const truncated = !isUserLast && galLastAiTruncated();
         if (!isUserLast && !truncated) { ar.count = 0; ar.lastLen = 0; ar.lastAt = 0; return; }   // 已有完整正文
         // 只有「连续 N 秒没有新字」才算截断（N=5~10，默认 8）
-        const stallMs = Math.max(5, Math.min(10, Number(settings().vnStallSeconds) || 10)) * 1000;
+        const stallMs = Math.max(30, Math.min(120, Number(settings().vnStallSeconds) || 30)) * 1000;
         const curLen = String(last.mes || '').length;
         if (ar.lastLen !== curLen) { ar.lastLen = curLen; ar.lastAt = Date.now(); galScheduleAutoFix(2000); return; }
         if (ar.lastAt && Date.now() - ar.lastAt < stallMs) { galScheduleAutoFix(1500); return; }
@@ -10096,21 +12048,24 @@ function galAutoFixTick() {
 async function galSendText(text) {
     const t = String(text || '').trim();
     if (!t) return;
-    if (state.gal && state.gal.sent) {
+    if (!state.gal) state.gal = { segs: [], i: 0, mesIndex: -1, name: '', sent: false, busy: false };
+    // 先上锁再 await：否则删除半截消息期间再点一次会重复发送
+    if (state.gal.sent || state.gal.sending) {
         toast('已经发过一条了，等 AI 写完再操作', null, 3000);
         return;
     }
+    state.gal.sending = true;
+    state.gal.sent = true;
+    state.gal.awaiting = true;
+    state.gal.awaitingAt = Date.now();
+    state.gal.mainGen = false;
+    state.gal.quietGen = false;
+    try { const sb = document.getElementById('ac-gal-send'); if (sb) sb.disabled = true; } catch (e) { /* ignore */ }
     try {
-        if (!state.gal) state.gal = { segs: [], i: 0, mesIndex: -1, name: '', sent: false, busy: false };
         // 上一次失败/终止留下的半截正文先删掉，避免重复
         try { await galDropPartialMessage(); } catch (e) { /* ignore */ }
-        state.gal.sent = true;
-        state.gal.awaiting = true;
         state.gal.genStarted = false;
-        state.gal.mainGen = false;
-        state.gal.quietGen = false;
         galStopTyping();
-        state.gal.awaitingAt = Date.now();
         state.gal.sendMesIndex = (function () { const last = galLastAiMessage(); return last ? (ctx.chat || []).indexOf(last) : -1; })();
         state.gal.lastLen = -1;
         galStartPolling();
@@ -10126,9 +12081,11 @@ async function galSendText(text) {
         const ta = document.getElementById('send_textarea');
         if (!ta) {
             state.gal.sent = false;
+            state.gal.sending = false;
             state.gal.awaiting = false;
             galStopPolling();
             galUpdateStopBtn();
+            try { const sb = document.getElementById('ac-gal-send'); if (sb) sb.disabled = false; } catch (e) { /* ignore */ }
             toast('没找到聊天输入框 (#send_textarea)，请刷新页面再试', null, 3000);
             return;
         }
@@ -10136,14 +12093,16 @@ async function galSendText(text) {
         ta.dispatchEvent(new Event('input', { bubbles: true }));
         const btn = document.getElementById('send_but');
         if (btn) btn.click(); else ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        state.gal.sending = false;
         const inputText = document.getElementById('ac-gal-input-text');
         if (inputText) inputText.value = '';
     } catch (e) {
         console.warn('[命运织机] Galgame 发送失败', e);
         try {
-            if (state.gal) { state.gal.sent = false; state.gal.awaiting = false; state.gal.busy = false; }
+            if (state.gal) { state.gal.sent = false; state.gal.sending = false; state.gal.awaiting = false; state.gal.busy = false; }
             galStopPolling();
             galUpdateStopBtn();
+            try { const sb = document.getElementById('ac-gal-send'); if (sb) sb.disabled = false; } catch (e3) { /* ignore */ }
         } catch (e2) { /* ignore */ }
     }
 }
@@ -10233,6 +12192,14 @@ function galDiagSnapshot() {
                 speaker: (speakers[i] || ''), segTextHead: String((st.segs || [])[i] || '').slice(0, 80),
                 awaiting: !!st.awaiting, busy: !!st.busy, rerolling: !!st.rerolling, mainGen: !!st.mainGen, quietGen: !!st.quietGen,
                 sceneCast: st.sceneCast || [], spriteCast: st.spriteCast || [],
+                directorFor: st.directorFor || '',
+                directorPending: !!st.directorPending,
+                directorFailed: !!st.directorFailed,
+                directorSegments: st.directorTags ? Object.keys(st.directorTags).length : 0,
+                directorRawHead: st._directorRawHead || '',
+                directorTags: st.directorTags || null,
+                stageTagSegments: st.stageTags ? Object.keys(st.stageTags).length : 0,
+                stageRoles: st.stageRoles || null,
                 segs: (st.segs || []).map(function (s, k) { return k + '|' + String(speakers[k] || '') + '|' + String(s).replace(/\s+/g, ' ').slice(0, 60); }),
             },
             autoReroll: { count: ar.count || 0, total: ar.total || 0, tagFixCount: ar.tagFixCount || 0, lastKey: ar.lastFixKey || '', inFlight: !!ar.inFlight },
@@ -10357,11 +12324,32 @@ function galTagCheckSoon() {
 }
 
 // ── 聊天显示里隐藏【角色名】：标注（只改 DOM，不动聊天记录）──
+// 模型偶尔会在 report 里漏写 </details>，浏览器会把后面的 <game> 正文一起折进「详细信息」。
+// 这里只修聊天显示：把 <game> 挪出未闭合的 details；如果标签被清洗掉了，就强制展开该 details。
+function galFixChatDetails(el) {
+    try {
+        if (!el) return;
+        // 舞台标签不显示给用户
+        try { el.querySelectorAll('stage').forEach(function (s) { s.remove(); }); } catch (e0) { /* ignore */ }
+        el.querySelectorAll('details').forEach(function (d) {
+            if (!d || d.querySelector('summary')) return;   // 有 summary 的是正常内心折叠
+            const g = d.querySelector('game');
+            if (g && d.parentNode) {
+                d.parentNode.insertBefore(g, d.nextSibling);
+            } else {
+                d.open = true;
+            }
+        });
+    } catch (e) { /* ignore */ }
+}
+
 function galHideChatSpeakerTags(mesId) {
+    const sel = (mesId !== undefined && mesId !== null && String(mesId).trim() !== '')
+        ? '.mes[mesid="' + String(mesId) + '"] .mes_text' : '#chat .mes_text';
+    // 先修未闭合 details，和「隐藏说话人」开关无关
+    try { document.querySelectorAll(sel).forEach(galFixChatDetails); } catch (e) { /* ignore */ }
     try {
         if (settings().hideChatTags === false) return;
-        const sel = (mesId !== undefined && mesId !== null && String(mesId).trim() !== '')
-            ? '.mes[mesid="' + String(mesId) + '"] .mes_text' : '#chat .mes_text';
         document.querySelectorAll(sel).forEach(function (el) {
             if (!el) return;
             const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
@@ -12121,6 +14109,8 @@ jQuery(async () => {
                                 state.gal.genStarted = true;
                                 state.gal.awaitingAt = Date.now();
                                 state.gal.quietGen = false;
+                                state.gal.externalGen = true;
+                                galSetSendLock(true);
                             }
                         }
                     } catch (e) { /* ignore */ }
@@ -12143,8 +14133,15 @@ jQuery(async () => {
                 if (evt.GENERATION_ENDED) {
                     evs.on(evt.GENERATION_ENDED, function () {
                         try {
+                            const _wasQuiet = !!(state.gal && state.gal.quietGen);
                             try { if (state.gal) state.gal.quietGen = false; } catch (e) { /* ignore */ }
                             const st = state.gal;
+                            try {
+                                if (!_wasQuiet && st && st.externalGen) {
+                                    st.externalGen = false;
+                                    galSetSendLock(false);
+                                }
+                            } catch (eU) { /* ignore */ }
                             if (!st || !st.awaiting) {
                                 try { galStopExternalWatch(); } catch (e) { /* ignore */ }
                                 try {

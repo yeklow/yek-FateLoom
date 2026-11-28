@@ -6,7 +6,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "yek",
-  "version": "0.24.4",
+  "version": "0.36.5",
   "auto_update": true,
   "minimum_client_version": "1.12.0"
 }
