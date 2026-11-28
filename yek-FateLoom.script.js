@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
- * yek命运织机 v0.37.0 —— 酒馆助手（Tavern Helper）单文件版
+ * yek命运织机 v0.37.1 —— 酒馆助手（Tavern Helper）单文件版
  *
  * 用法：酒馆助手 → 脚本库 → 新建脚本 → 粘贴本文件全部内容 → 保存
  * 依赖：JS-Slash-Runner（酒馆助手）4.x
@@ -385,7 +385,7 @@ function galV2Resolve(segs, names) {
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.37.0';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.37.1';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -6130,6 +6130,8 @@ function installRenderCleaner() {
         if (evs && evt && evt.CHAT_CHANGED) {
             evs.on(evt.CHAT_CHANGED, function () {
                 state.vnShown = {};
+                _directorStageCache.clear();
+                for (const _rk of Object.keys(_directorRetryState)) delete _directorRetryState[_rk];
                 setTimeout(function () {
                     try {
                         cleanAllRendered();
@@ -10225,8 +10227,29 @@ function galParseStageTags(raw) {
 }
 
 // 正文生成完后，由 FateLoom 自己的 API 单独做一次“导演”标注
-const _directorStageCache = {};
+const _directorStageCache = new Map();
 const _directorBusy = {};
+const _directorRetryState = {};
+const DIRECTOR_MEM_MAX = 30;
+function galDirectorMemGet(key) {
+    try {
+        if (!_directorStageCache.has(key)) return null;
+        const v = _directorStageCache.get(key);
+        _directorStageCache.delete(key);
+        _directorStageCache.set(key, v);
+        return v;
+    } catch (e) { return null; }
+}
+function galDirectorMemSet(key, val) {
+    try {
+        if (_directorStageCache.has(key)) _directorStageCache.delete(key);
+        if (_directorStageCache.size >= DIRECTOR_MEM_MAX) {
+            const first = _directorStageCache.keys().next();
+            if (!first.done) _directorStageCache.delete(first.value);
+        }
+        _directorStageCache.set(key, val);
+    } catch (e) { /* ignore */ }
+}
 const DIRECTOR_STORE_KEY = 'fateloom_director_v5';
 function galDirectorStoreRead(key) {
     try {
@@ -10306,7 +10329,8 @@ async function galDirectorStages(st, raw) {
         const _ck = (function () { try { return String(chatKey() || ''); } catch (e) { return ''; } })();
         const key = galHashStr(_ck + '§' + String(raw).slice(0, 200) + '§' + String(raw).length);
         _busyKey = key;
-        if (_directorStageCache[key]) return _directorStageCache[key];
+        const _memCached = galDirectorMemGet(key);
+        if (_memCached) return _memCached;
         // 同一条消息只允许一个导演请求在跑，避免多次 galLoad 触发多份不同结果
         if (_directorBusy[key]) return null;
         _directorBusy[key] = true;
@@ -10389,7 +10413,7 @@ async function galDirectorStages(st, raw) {
         }
         if (!Object.keys(clean).length) return null;
         try { galDiag('director_ok', { segments: Object.keys(clean).length, total: segs.length }); } catch (eD2) { /* ignore */ }
-        _directorStageCache[key] = clean;
+        galDirectorMemSet(key, clean);
         return clean;
     } catch (e) {
         try { galDiag('director_fail', { err: String(e && e.message || e).slice(0, 160) }); } catch (eD3) { /* ignore */ }
@@ -11417,44 +11441,55 @@ function galLoad() {
     try {
         const _dkey = String(idx) + '§' + String(last ? last.mes || '' : '').length;
         const _storeKey = galDirectorCacheKey(idx, last ? last.mes : '', swipe);
-        if (last && state.gal && state.gal.directorFor !== _dkey && !galIsActuallyGenerating()) {
+        if (last && state.gal && !galIsActuallyGenerating()) {
             const _saved = galDirectorStoreRead(_storeKey);
-            if (_saved) {
+            if (_saved && !state.gal._forceDirector) {
                 state.gal.directorFor = _dkey;
                 state.gal.directorTags = _saved;
                 state.gal.directorPending = false;
                 state.gal.directorFailed = false;
+                delete _directorRetryState[_dkey];
                 try { galDiag('director_cached', { segments: Object.keys(_saved).length }); } catch (eDc) { /* ignore */ }
                 galRender();
                 return;
             }
-            try { galDiag('director_cache_miss', { idx: idx, swipe: swipe }); } catch (eDm) { /* ignore */ }
-            state.gal.directorFor = _dkey;
-            state.gal.directorTags = null;
-            state.gal.directorPending = true;
-            state.gal.directorFailed = false;
-            const _stRef = state.gal;
-            galDirectorStages(_stRef, last.mes).then(function (map) {
-                try {
-                    if (!state.gal || state.gal !== _stRef || state.gal.directorFor !== _dkey) return;
-                    state.gal.directorPending = false;
-                    if (map) {
-                        state.gal.directorTags = map;
-                        galDirectorStoreWrite(_storeKey, map);
-                    } else {
-                        state.gal.directorFailed = true;
-                    }
-                    galRender();
-                } catch (e) { /* ignore */ }
-            }).catch(function () {
-                try {
-                    if (state.gal && state.gal === _stRef && state.gal.directorFor === _dkey) {
+            const _rs = _directorRetryState[_dkey] || { retryCount: 0, failedAt: 0, inFlight: false };
+            const _hasSameTags = state.gal.directorFor === _dkey && !!state.gal.directorTags;
+            const _wait = _rs.retryCount === 1 ? 15000 : (_rs.retryCount === 2 ? 45000 : 0);
+            const _retryOk = _rs.retryCount <= 2 && (!_rs.failedAt || Date.now() - _rs.failedAt >= _wait);
+            if (!_hasSameTags && !state.gal.directorPending && !_rs.inFlight && _retryOk) {
+                try { galDiag('director_cache_miss', { idx: idx, swipe: swipe, retry: _rs.retryCount }); } catch (eDm) { /* ignore */ }
+                state.gal.directorFor = _dkey;
+                state.gal.directorTags = null;
+                state.gal.directorPending = true;
+                state.gal.directorFailed = false;
+                state.gal._forceDirector = false;
+                _rs.inFlight = true;
+                _directorRetryState[_dkey] = _rs;
+                const _stRef = state.gal;
+                const _done = function (map) {
+                    try {
+                        if (!state.gal || state.gal !== _stRef || state.gal.directorFor !== _dkey) {
+                            _rs.inFlight = false;
+                            return;
+                        }
+                        _rs.inFlight = false;
                         state.gal.directorPending = false;
-                        state.gal.directorFailed = true;
+                        if (map) {
+                            state.gal.directorTags = map;
+                            state.gal.directorFailed = false;
+                            delete _directorRetryState[_dkey];
+                            galDirectorStoreWrite(_storeKey, map);
+                        } else {
+                            state.gal.directorFailed = true;
+                            _rs.retryCount = (Number(_rs.retryCount) || 0) + 1;
+                            _rs.failedAt = Date.now();
+                        }
                         galRender();
-                    }
-                } catch (e) { /* ignore */ }
-            });
+                    } catch (e) { /* ignore */ }
+                };
+                galDirectorStages(_stRef, last.mes).then(_done).catch(function () { _done(null); });
+            }
         }
     } catch (eD) { /* ignore */ }
     galRender();
@@ -12613,9 +12648,26 @@ function galDiagRender() {
             document.body.appendChild(p);
         }
         const snap = galDiagSnapshot();
-        p.innerHTML = '<div class="ac-diag-head"><b>命运织机 · 诊断</b><span><button id="ac-diag-copy">复制 JSON</button><button id="ac-diag-close">关闭</button></span></div>' +
+        p.innerHTML = '<div class="ac-diag-head"><b>命运织机 · 诊断</b><span><button id="ac-diag-retry">重新标注导演</button><button id="ac-diag-copy">复制 JSON</button><button id="ac-diag-close">关闭</button></span></div>' +
             '<pre class="ac-diag-body">' + esc(JSON.stringify(snap, null, 2)) + '</pre>';
         p.classList.add('on');
+        const rt = document.getElementById('ac-diag-retry');
+        if (rt) rt.addEventListener('click', function () {
+            try {
+                const st = state.gal;
+                const last = galLastAiMessage();
+                if (!st || !last) { toast('没有可重新标注的正文', null, 2500); return; }
+                const dkey = String(st.mesIndex) + '§' + String(last.mes || '').length;
+                delete _directorRetryState[dkey];
+                st.directorFor = '';
+                st.directorTags = null;
+                st.directorFailed = false;
+                st.directorPending = false;
+                st._forceDirector = true;
+                galLoad();
+                toast('已清空导演缓存，正在重新标注…', null, 2500);
+            } catch (e) { toast('重新标注失败', null, 2500); }
+        });
         const cp = document.getElementById('ac-diag-copy');
         if (cp) cp.addEventListener('click', function () {
             try {
