@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
- * yek命运织机 v0.37.4 —— 酒馆助手（Tavern Helper）单文件版
+ * yek命运织机 v0.37.5 —— 酒馆助手（Tavern Helper）单文件版
  *
  * 用法：酒馆助手 → 脚本库 → 新建脚本 → 粘贴本文件全部内容 → 保存
  * 依赖：JS-Slash-Runner（酒馆助手）4.x
@@ -385,7 +385,7 @@ function galV2Resolve(segs, names) {
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.37.4';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.37.5';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -3654,11 +3654,16 @@ async function rollbackOp(book, index) {
         if (ent[a.uid]) { delete ent[a.uid]; removed++; }
     }
     for (const u of (log.updated || [])) {
+        if (!u) continue;
+        if (u.old && u.uid != null) { ent[u.uid] = u.old; restored++; continue; }
         const e = ent[u.uid];
         if (!e) continue;
         if (u.content !== undefined) e.content = u.content;
         if (u.key !== undefined) e.key = u.key;
         restored++;
+    }
+    for (const d of (log.deleted || [])) {
+        if (d && d.uid != null && d.old) { ent[d.uid] = d.old; restored++; }
     }
     if (log.dispatch) {
         if (log.dispatch.created) { if (ent[log.dispatch.uid]) { delete ent[log.dispatch.uid]; removed++; } }
@@ -3713,7 +3718,15 @@ async function writePlan(book, plan) {
     const ent = data.entries || (data.entries = {});
 
     const nm = String((plan.character || {}).name || '').trim();
-    const log = { t: Date.now(), book: book, name: String((plan.character || {}).name || ''), added: [], updated: [], dispatch: null };
+    const log = { t: Date.now(), book: book, name: String((plan.character || {}).name || ''), added: [], updated: [], deleted: [], dispatch: null };
+    const _loggedUpdated = {};
+    const _snapOld = function (uid) {
+        if (uid == null || _loggedUpdated[uid]) return;
+        const old = ent[uid];
+        if (!old) return;
+        _loggedUpdated[uid] = true;
+        log.updated.push({ uid: String(uid), old: JSON.parse(JSON.stringify(old)) });
+    };
 
     // uid 可能是超过 2^53 的大整数，必须用 BigInt，否则 ++ 无效会导致反复覆盖同一条
     let maxUidBig = 0n, maxIdx = -1;
@@ -3735,7 +3748,8 @@ async function writePlan(book, plan) {
             // 旧的 keys 里如果有角色名而新生成的没有，补回去（不让条目失去名字触发）
             if (nm && !keys.includes(nm) && (hit[1].key || []).some(function (p5) { return String(p5).indexOf(nm) >= 0; })) keys.unshift(nm);
             if (isHandEdited(book, comment, String(hit[1].content || ''))) edited.push(comment);
-            log.updated.push({ uid: Object.keys(ent).find(function (k) { return ent[k] === hit[1]; }) || '', content: hit[1].content, key: hit[1].key });
+            const _oldUid = Object.keys(ent).find(function (k) { return ent[k] === hit[1]; }) || '';
+            _snapOld(_oldUid);
             hit[1].content = clean(e.content); hit[1].key = keys; hit[1].constant = false; updated++;
         }
         else {
@@ -3765,7 +3779,11 @@ async function writePlan(book, plan) {
     if (mergedName && keep.some(function (e) { return String(e.comment || '').trim() === mergedName; })) {
         for (const [k, v] of Object.entries(ent)) {
             const c2 = String(v.comment || '').trim();
-            if (c2 === '身体配置 ' + nm || c2 === '性癖档案 ' + nm) { delete ent[k]; mergedAway++; }
+            if (c2 === '身体配置 ' + nm || c2 === '性癖档案 ' + nm) {
+                try { log.deleted.push({ uid: k, old: JSON.parse(JSON.stringify(v)) }); } catch (e) { /* ignore */ }
+                delete ent[k];
+                mergedAway++;
+            }
         }
         if (mergedAway) console.log('[命运织机] 已合并清理旧条目 ' + mergedAway + ' 条');
     }
@@ -3776,6 +3794,8 @@ async function writePlan(book, plan) {
         if (!tgt) { missing.push(cu.entry); continue; }
         const add = clean(cu.change);
         if (!add || String(tgt.content || '').includes(add.slice(0, 20))) continue;
+        const _cuUid = Object.keys(ent).find(function (k) { return ent[k] === tgt; }) || '';
+        _snapOld(_cuUid);
         tgt.content = String(tgt.content || '').replace(/\s*$/, '') + '\n' + add;
         coreChanged++;
     }
@@ -3788,6 +3808,8 @@ async function writePlan(book, plan) {
         const tlEnt = Object.values(ent).find(function (x) { return String(x.comment) === tlName; });
         if (tlEnt) {
             const marker = '【' + nm + ' 介入机会】';
+            const _tlUid = Object.keys(ent).find(function (k) { return ent[k] === tlEnt; }) || '';
+            _snapOld(_tlUid);
             let body = String(tlEnt.content || '');
             const at = body.indexOf(marker);
             if (at >= 0) {
