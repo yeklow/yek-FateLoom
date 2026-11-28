@@ -6,7 +6,7 @@ import { getContext } from '../../../extensions.js';
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.37.1';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.37.2';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -933,16 +933,18 @@ async function callLLM(prompt, opts) {
     const timeoutMs = Math.max(10, Number((opts && opts.timeout) || s.llmTimeout || 120)) * 1000;
     const wantStream = !!(opts && (opts.onDelta || opts.stream));
     if (s.apiMode === 'main') {
+        let _mainTimer = null;
         try { state.bgTaskCount = (state.bgTaskCount || 0) + 1; } catch (e) { /* ignore */ }
         try {
             const raw = await Promise.race([
                 ctx.generateQuietPrompt({ quietPrompt: prompt, responseLength: s.maxTokens, removeReasoning: true }),
                 new Promise(function (_, rej) {
-                    setTimeout(function () { rej(new Error('主 API 生成超时（' + Math.round(timeoutMs / 1000) + ' 秒）')); }, timeoutMs);
+                    _mainTimer = setTimeout(function () { rej(new Error('主 API 生成超时（' + Math.round(timeoutMs / 1000) + ' 秒）')); }, timeoutMs);
                 }),
             ]);
             return String(raw || '');
         } finally {
+            if (_mainTimer) clearTimeout(_mainTimer);
             try { state.bgTaskCount = Math.max(0, (state.bgTaskCount || 1) - 1); } catch (e) { /* ignore */ }
         }
     }
@@ -2940,11 +2942,11 @@ function renderResult() {
     html += '</div>';
 
     html += '<div class="ac-card"><div class="h">5. 身体配置 <span class="i">body_configuration</span></div>' +
-        fRow('（整段可编辑，格式固定）', 'bodyText', buildBodyYaml(p.body || {}, c.name || ''), 'ta') +
+        fRow('（整段可编辑，格式固定）', 'bodyText', (p.bodyText && p.bodyText.trim()) ? p.bodyText : buildBodyYaml(p.body || {}, c.name || '', c.gender), 'ta') +
         '</div>';
 
     html += '<div class="ac-card"><div class="h">6. 性癖档案 <span class="i">sexual_profile</span></div>' +
-        fRow('（整段可编辑，格式固定）', 'sexText', buildSexYaml(p.sex || {}, c.name || ''), 'ta') +
+        fRow('（整段可编辑，格式固定）', 'sexText', (p.sexText && p.sexText.trim()) ? p.sexText : buildSexYaml(p.sex || {}, c.name || ''), 'ta') +
         '</div>';
 
     html += '<div class="ac-card"><div class="h">7. 行为落地指南 <span class="i"><button class="ac-btn" id="ac-addroute">+ 加一条</button></span></div>';
@@ -3066,7 +3068,7 @@ function setMsg(text, kind, which) {
 async function doAnalyze() {
     resetLLMCancel();
     const s = settings();
-    const book = $('ac-book') ? $('ac-book').value : s.targetBook;
+    const book = (function () { try { return effectiveBook(); } catch (e) { return ''; } })() || ($('ac-book') ? $('ac-book').value : s.targetBook);
     const name = $('ac-name') ? $('ac-name').value.trim() : '';
     const idea = $('ac-idea') ? $('ac-idea').value.trim() : '';
     if (!book) return setMsg('没有可选的世界书');
@@ -3194,7 +3196,6 @@ async function generatePlan(opt, streamHooks) {
         } catch (e) {
             lastErr = e.message || String(e);
             if (_llmCancelled) break;
-            break;
         }
         const p = parseLoose(raw);
         if (p && (p.character || p.entries)) plan = p;
@@ -3437,7 +3438,7 @@ async function writePlan(book, plan) {
 async function doWrite() {
     collectPlan();
     const s = settings();
-    const book = $('ac-book') ? $('ac-book').value : s.targetBook;
+    const book = (function () { try { return effectiveBook(); } catch (e) { return ''; } })() || ($('ac-book') ? $('ac-book').value : s.targetBook);
     if (!state.plan) return setMsg('先分析', 'err', 'ac-msg2');
     // ── 写入前拦一道：这本书里已经有正式角色条目了，再写就是重复 ──
     try {
@@ -8230,7 +8231,9 @@ async function galDeleteAsset(url) {
 }
 // ── 上传到酒馆官方 sprites 目录（characters/<角色>/<表情>.webp）：Galgame 和官方表情扩展共用一套素材 ──
 async function galUploadToSprites(name, label, file, maxH) {
-    const lbl = String(label || 'neutral').replace(/[^a-z]/gi, '').toLowerCase() || 'neutral';
+    const _rawLabel = String(label || 'neutral');
+    const _mapped = (GAL_PALETTE_BY_ZH && GAL_PALETTE_BY_ZH[_rawLabel]) ? GAL_PALETTE_BY_ZH[_rawLabel].en : _rawLabel;
+    const lbl = String(_mapped || 'neutral').replace(/[^a-z]/gi, '').toLowerCase() || 'neutral';
     const folder = String(name || '').trim();
     if (!folder) throw new Error('角色名为空');
     const dataUrl = await galFileToWebpDataUrl(file, maxH || 1200);
@@ -8389,7 +8392,9 @@ function galBlobToWebpBlob(blob, maxH) {
     });
 }
 async function galUploadBlobToSprites(name, label, blob, maxH) {
-    const lbl = String(label || 'neutral').replace(/[^a-z]/gi, '').toLowerCase() || 'neutral';
+    const _rawLabel = String(label || 'neutral');
+    const _mapped = (GAL_PALETTE_BY_ZH && GAL_PALETTE_BY_ZH[_rawLabel]) ? GAL_PALETTE_BY_ZH[_rawLabel].en : _rawLabel;
+    const lbl = String(_mapped || 'neutral').replace(/[^a-z]/gi, '').toLowerCase() || 'neutral';
     const folder = String(name || '').trim();
     if (!folder) throw new Error('角色名为空');
     const webp = await galBlobToWebpBlob(blob, maxH || 1200);
@@ -8775,7 +8780,7 @@ function renderAssetChars() {
         const sc = (function () { try { return assetScope(); } catch (e) { return { spriteMap: {}, spriteExpr: {} }; } })();
         const sm = sc.spriteMap || {};
         const sx = sc.spriteExpr || {};
-        const emoOpts = GAL_PALETTE.map(function (m) { return '<option value="' + esc(m.zh) + '">' + esc(m.zh) + '（' + esc(m.en) + '）</option>'; }).join('');
+        const emoOpts = GAL_PALETTE.map(function (m) { return '<option value="' + esc(m.en) + '">' + esc(m.zh) + '（' + esc(m.en) + '）</option>'; }).join('');
         box.innerHTML = names.map(function (n) {
             const base = sm[n] ? (typeof sm[n] === 'string' ? sm[n] : String(sm[n].url || '')) : '';
             const exprs = sx[n] || {};
@@ -8816,7 +8821,7 @@ function renderAssetChars() {
                 const f = baseFile.files && baseFile.files[0];
                 if (!f) return;
                 try { baseUp.textContent = '导入中…'; await importSpriteFor(name, f); toast('基础立绘已导入：' + name, null, 2000); renderAssetChars(); try { if (state.gal) galRender(); } catch (e) { /* ignore */ } }
-                catch (e) { toast('导入失败：' + (e.message || e), null, 3500); }
+                catch (e) { toast('导入失败：' + (e.message || e), null, 3500); baseUp.textContent = '上传基础立绘'; }
                 try { baseFile.value = ''; } catch (e) { /* ignore */ }
             });
             exprUp.addEventListener('click', function () { try { exprFile.click(); } catch (e) { /* ignore */ } });
@@ -8825,7 +8830,7 @@ function renderAssetChars() {
                 if (!f) return;
                 const en = String(emoSel && emoSel.value || 'neutral');
                 try { exprUp.textContent = '导入中…'; await importSpriteExprFor(name, en, f); toast('表情已导入：' + name + ' / ' + en, null, 2000); renderAssetChars(); try { if (state.gal) galRender(); } catch (e) { /* ignore */ } }
-                catch (e) { toast('导入失败：' + (e.message || e), null, 3500); }
+                catch (e) { toast('导入失败：' + (e.message || e), null, 3500); exprUp.textContent = '上传表情'; }
                 try { exprFile.value = ''; } catch (e) { /* ignore */ }
             });
             const clr = row.querySelector('.ac-asset-clear');
@@ -8885,7 +8890,7 @@ function renderAssetChars() {
                                 const fb = GAL_SPRITE_FALLBACK[m.en];
                                 if (fb && have[fb]) { url = have[fb]; borrowed = true; }
                             }
-                            return chip(m.zh, m.zh, url, !!url, borrowed);
+                            return chip(m.zh, m.en, url, !!url, borrowed);
                         }).join('') +
                             extra.map(function (k) { return chip(k, k, have[k], true); }).join('');
                         const holder = row.querySelector('.ac-official-emo');
@@ -8979,8 +8984,13 @@ function wireAssets() {
     const file = $('ac-env-file');
     const up = $('ac-env-upload');
     if (up && file) {
-        up.addEventListener('click', function () { try { file.click(); } catch (e) { /* ignore */ } });
-        file.addEventListener('change', async function () {
+        if (!up._bound) {
+            up._bound = true;
+            up.addEventListener('click', function () { try { file.click(); } catch (e) { /* ignore */ } });
+        }
+        if (!file._bound) {
+            file._bound = true;
+            file.addEventListener('change', async function () {
             const f = file.files && file.files[0];
             if (!f) return;
             try {
@@ -8999,13 +9009,16 @@ function wireAssets() {
             }
             up.textContent = '上传环境图';
             try { file.value = ''; } catch (e) { /* ignore */ }
-        });
+            });
+        }
     }
     // 从酒馆背景库导入
     const imp = $('ac-env-import');
     const picker = $('ac-env-picker');
     if (imp && picker) {
-        imp.addEventListener('click', async function () {
+        if (!imp._bound) {
+            imp._bound = true;
+            imp.addEventListener('click', async function () {
             if (picker.style.display !== 'none') { picker.style.display = 'none'; return; }
             picker.style.display = 'block';
             picker.innerHTML = '<div class="hint">正在读取酒馆背景库…</div>';
@@ -9041,15 +9054,19 @@ function wireAssets() {
             } catch (e) {
                 picker.innerHTML = '<div class="hint">读取背景库失败：' + esc(String(e && e.message || e)) + '</div>';
             }
-        });
+            });
+        }
     }
     const auto = $('ac-env-auto');
     if (auto) {
-        auto.addEventListener('change', function () {
+        if (!auto._bound) {
+            auto._bound = true;
+            auto.addEventListener('change', function () {
             settings().envAuto = !!auto.checked;
             persist();
             try { if (state.gal) { state.gal.envUrl = ''; galRender(); } } catch (e) { /* ignore */ }
-        });
+            });
+        }
     }
     try { wireGalDisplaySettings(); } catch (e) { /* ignore */ }
     const migBtn = $('ac-migrate-legacy');
@@ -9609,9 +9626,9 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
     const _candText = cast.find(function (n) {
         if (!n || n === mainName) return false;
         const _t = String(segText || '');
-        if (_t.indexOf(n) >= 0) return true;
-        // 只接受“角色乙/白女士/白先生”这类明确称呼，避免“白天/明白”误命中
-        const _sur = n.slice(0, 1);
+        if (n.length >= 2 && _t.indexOf(n) >= 0) return true;
+        if (n.length < 2) return false;
+        const _sur = n.slice(0, 1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         return new RegExp(_sur + '(阿姨|女士|先生|叔叔|姐姐|哥哥|妈妈)').test(_t);
     }) || '';
     const _candTgt = _matchCast(_cleanName(st.stageTarget || st.sceneTarget));
@@ -12583,7 +12600,7 @@ async function ensurePersonaFor(name, description) {
     g.fillStyle = '#dfe6e6'; g.font = 'bold 130px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText(String(name).slice(0, 1), 128, 138);
     const blob = await new Promise(function (res) { canvas.toBlob(res, 'image/png'); });
-    const avatarId = Date.now() + '-' + String(name).replace(/[^\w]、-]/g, '') + '.png';
+    const avatarId = Date.now() + '-' + (String(name).replace(/[^\w\u4e00-\u9fa5-]/g, '') || 'user') + '.png';
     const fd = new FormData();
     fd.append('avatar', new File([blob], 'avatar.png', { type: 'image/png' }));
     fd.append('overwrite_name', avatarId);
@@ -12967,6 +12984,18 @@ function wireDirector() {
     bind('ac-dir-depth', 'directorDepth', true);
     bind('ac-dir-pos', 'directorPos', false);
     bind('ac-dir-busy', 'busyGuard', false);
+    const md = $('ac-dir-mode');
+    if (md) md.addEventListener('change', function () {
+        settings().directorMode = md.value;
+        persist();
+        render();
+    });
+    const pin = $('ac-dir-pin');
+    if (pin) pin.addEventListener('change', function () {
+        settings().directorPin = pin.value;
+        try { settings().directorPinAt = (live().chat || []).length; } catch (e) { settings().directorPinAt = 0; }
+        persist();
+    });
     const ntf = $('ac-dir-notify');
     if (ntf) ntf.addEventListener('change', function () { settings().directorNotify = ntf.checked; persist(); });
     // 导演注入的提示词：预测 + 复制
