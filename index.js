@@ -6,7 +6,7 @@ import { getContext } from '../../../extensions.js';
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.36.6';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.37.0';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -2959,14 +2959,14 @@ function renderResult() {
     html += '</div>';
 
     const ap = p.appear || {};
-    const slotLines = (ap.slots || []).map(function (s) {
-        return [s.time || '', s.place || '', s.behavior || '', s.risk || '', s.variant || ''].join(' | ');
+    const hookLines = (ap.hooks && ap.hooks.length ? ap.hooks : []).map(function (h) {
+        return [h.signal || '', h.how || '', h.first || '', h.turn || ''].join(' | ');
     }).join('\n');
     html += '<div class="ac-card ac-blue"><div class="h"><span class="bdot"></span>8. 出场时机' +
         '<span class="i">会写进行动路线</span></div>' +
         '<div class="hint" style="margin-bottom:10px">不单独成条。写入时会追加到常驻的「行动路线」里，作为她的一段介入机会。</div>' +
-        fRow('时段（一行一个，格式：时间_地点 | 行为 | 危机 | 变数）', 'appearSlots', slotLines, 'ta') +
-        fRow('插入方式（一行一条）', 'appear.inserts', (ap.inserts || []).join('\n'), 'ta') +
+        fRow('出场钩子（一行一条：信号 | 出场方式 | 第一反应 | 走向）', 'appearHooks', hookLines, 'ta') +
+        fRow('不在场痕迹（一行一条）', 'appear.presence', (ap.presence || []).join('\n'), 'ta') +
         fRow('在场规则（一行一条）', 'appear.rules', (ap.rules || []).join('\n'), 'ta') +
         fRow('不会出现的情况', 'appear.never', ap.never, 'ta') +
         '</div>';
@@ -3021,16 +3021,15 @@ function collectPlan() {
             }).filter(function (x) { return x.who; });
             return;
         }
-        if (path === 'appearSlots') {
+        if (path === 'appearHooks') {
             p.appear = p.appear || {};
-            p.appear.slots = v.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).map(function (l) {
+            p.appear.hooks = v.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).map(function (l) {
                 const a = l.split('|').map(function (x) { return x.trim(); });
-                const tp = (a[0] || '').split('_');
-                return { time: (tp[0] || '').trim(), place: (tp[1] || '').trim(), behavior: a[1] || '', risk: a[2] || '', variant: a[3] || '' };
-            });
+                return { signal: a[0] || '', how: a[1] || '', first: a[2] || '', turn: a[3] || '' };
+            }).filter(function (h) { return h.signal || h.how; });
             return;
         }
-        if (path === 'appear.inserts') { p.appear = p.appear || {}; p.appear.inserts = v.split('\n').map(x => x.trim()).filter(Boolean); return; }
+        if (path === 'appear.presence') { p.appear = p.appear || {}; p.appear.presence = v.split('\n').map(x => x.trim()).filter(Boolean); return; }
         if (path === 'appear.rules') { p.appear = p.appear || {}; p.appear.rules = v.split('\n').map(x => x.trim()).filter(Boolean); return; }
         if (path === 'character.core') {
             p.character.core = v.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
@@ -3442,7 +3441,8 @@ async function doWrite() {
     if (!state.plan) return setMsg('先分析', 'err', 'ac-msg2');
     // ── 写入前拦一道：这本书里已经有正式角色条目了，再写就是重复 ──
     try {
-        const nm0 = String(state.plan.name || '').trim();
+        const nm0 = String((state.plan.character && state.plan.character.name) ||
+            state.plan.targetName || state.plan.name || '').trim();
         if (nm0 && await hasOwnCharacterEntry(book, nm0)) {
             let hits = [];
             try {
@@ -6049,7 +6049,7 @@ function galOverlay() {
                 if (!img) return;
                 ev.preventDefault();
                 const s = settings();
-                adj = { x0: ev.clientX, y0: ev.clientY, sx: Number(s.vnSpriteX) || 68, sy: Number(s.vnSpriteY) || 0, w: window.innerWidth || 1, h: window.innerHeight || 1 };
+                adj = { x0: ev.clientX, y0: ev.clientY, sx: Number.isFinite(Number(s.vnSpriteX)) ? Number(s.vnSpriteX) : 68, sy: Number(s.vnSpriteY) || 0, w: window.innerWidth || 1, h: window.innerHeight || 1 };
                 try { img.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
             });
             spWrap.addEventListener('pointermove', function (ev) {
@@ -6101,6 +6101,9 @@ function galOverlay() {
             ev.stopPropagation();
         });
         document.addEventListener('keydown', function (ev) {
+            const ovNow = document.getElementById('ac-gal-overlay');
+            if (!ovNow || !ovNow.classList.contains('on')) return;
+            if (ev.target && /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
             const bl = document.getElementById('ac-gal-backlog');
             const blOn = !!(bl && bl.classList.contains('on'));
             if (ev.key === 'Escape') {
@@ -6619,7 +6622,7 @@ function galPanelPreview() {
         if (empty) empty.style.display = 'none';
         const s = (function () { try { return settings(); } catch (e) { return {}; } })();
         const h = Math.max(90, Math.min(200, Number(s.vnSpriteSize) || 132));
-        const x = Math.max(8, Math.min(92, Number(s.vnSpriteX) === undefined ? 68 : Number(s.vnSpriteX)));
+        const x = Math.max(8, Math.min(92, Number.isFinite(Number(s.vnSpriteX)) ? Number(s.vnSpriteX) : 68));
         const dy = Math.max(-15, Math.min(15, Number(s.vnSpriteY) || 0));
         const fit = String(s.vnSpriteFit || 'contain') !== 'uniform';
         img.style.left = x + '%';
@@ -8637,23 +8640,28 @@ function viewAssets() {
     const s = (function () { try { return settings(); } catch (e) { return {}; } })();
     let h = '<h2>素材管理</h2><div class="hint" style="margin:-4px 0 10px">当前素材作用域：' + esc(assetScopeLabel()) + '（换角色卡/世界书自动切换，互不影响）</div>';
     h += '<div class="ac-card"><div class="h">Galgame 显示设置<span class="i">打开/关闭在左侧或概览</span></div>' +
-        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+        '<div class="ac-sub"><div class="ac-sub-h">演出与文字</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
         '<button class="ac-btn" id="ac-tw-toggle">打字机：开</button>' +
         '<select class="ac-input" id="ac-tw-speed" style="width:92px"><option value="20">慢</option><option value="40">中</option><option value="80">快</option></select>' +
+        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ac-sub)"><input type="checkbox" id="ac-speaker-tag" /> AI 标注说话人</label>' +
+        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ac-sub)"><input type="checkbox" id="ac-hide-chat-tags" /> 聊天隐藏标注</label>' +
+        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ac-sub)"><input type="checkbox" id="ac-hide-gal-speaker" /> 正文隐藏说话人</label>' +
+        '</div></div>' +
+        '<div class="ac-sub"><div class="ac-sub-h">立绘与表情</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
         '<button class="ac-btn" id="ac-sprite-toggle">立绘：开</button>' +
         '<select class="ac-input" id="ac-sprite-pos" style="width:128px"><option value="right-third">构图：右1/3（推荐）</option><option value="center">构图：居中</option><option value="left-third">构图：左1/3</option><option value="right">构图：靠右</option><option value="left">构图：靠左</option><option value="custom">构图：自定义</option></select>' +
         '<select class="ac-input" id="ac-sprite-fallback" style="width:150px"><option value="default">无立绘用默认素材</option><option value="none">无立绘不显示</option></select>' +
         '<select class="ac-input" id="ac-sprite-fit" style="width:196px" title="完整显示：站/坐/躺都按整张人物等比缩放，保证不出框；统一身高：旧版按人物高度统一，躺姿可能出框"><option value="contain">立绘适配：完整显示（推荐）</option><option value="uniform">立绘适配：统一身高</option></select>' +
         '<select class="ac-input" id="ac-emo-every" style="width:190px"><option value="2">同一表情最多连续 2 段</option><option value="3">同一表情最多连续 3 段（推荐）</option><option value="4">同一表情最多连续 4 段</option><option value="5">同一表情最多连续 5 段</option></select>' +
         '<select class="ac-input" id="ac-dir-think" style="width:170px"><option value="medium">导演思考：中（固定）</option></select>' +
-        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0"><input type="checkbox" id="ac-auto-reroll" /> 截断自动重roll</label>' +
-        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0" title="让 AI 在每句台词前标注【角色名】，Galgame 立绘/姓名牌 100% 正确"><input type="checkbox" id="ac-speaker-tag" /> AI 标注说话人</label>' +
-        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0" title="聊天正文里不显示【角色名】：前缀（只影响显示）"><input type="checkbox" id="ac-hide-chat-tags" /> 聊天隐藏标注</label>' +
-        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8fa0a0" title="Galgame 正文和名牌不显示说话人，但 AI 仍读取原始标注"><input type="checkbox" id="ac-hide-gal-speaker" /> 正文隐藏说话人</label>' +
+        '</div></div>' +
+        '<div class="ac-sub"><div class="ac-sub-h">防截断与自动重roll</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ac-sub)"><input type="checkbox" id="ac-auto-reroll" /> 截断自动重roll</label>' +
         '<select class="ac-input" id="ac-auto-reroll-max" style="width:76px"><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次</option></select>' +
         '<select class="ac-input" id="ac-stall-seconds" style="width:120px" title="连续多少秒没有新字才判定为截断/卡住"><option value="5">无字 5 秒算截断</option><option value="6">6 秒</option><option value="8">8 秒</option><option value="10">10 秒</option></select>' +
         '<select class="ac-input" id="ac-reroll-delay" style="width:132px" title="自动重新生成前等多久（让服务端冷却，降低再次截断概率）"><option value="5">等 5 秒再重roll</option><option value="10">10 秒</option><option value="15">15 秒</option><option value="20">20 秒</option><option value="30">30 秒</option></select>' +
-        '</div></div>';
+        '</div></div>' +
+        '</div>';
     h += '<div class="ac-card"><div class="h">🎯 自定义立绘位置 / 大小</div>' +
         '<div class="hint">拖滑杆实时生效（Galgame 开着的话马上能看到）。也可以在 Galgame 顶栏点「🎯 调整」，直接拖动人物、滚轮调大小。<br>「完整显示」模式：站姿贴底，横躺/宽幅自动垂直居中；上下偏移不生效（防止人物顶出画面）。</div>' +
         '<div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">' +
@@ -8820,6 +8828,7 @@ function renderAssetChars() {
             });
             const clr = row.querySelector('.ac-asset-clear');
             if (clr) clr.addEventListener('click', async function () {
+                if (!window.confirm('将从酒馆官方目录永久删除「' + name + '」的全部立绘文件，确定吗？')) return;
                 try { await removeSpriteFor(name); toast('已清除：' + name, null, 2000); renderAssetChars(); try { if (state.gal) galRender(); } catch (e) { /* ignore */ } }
                 catch (e) { toast('清除失败', null, 3000); }
             });
@@ -9132,6 +9141,7 @@ function galPaintSpriteManager(box, names) {
         const del = row.querySelector('[data-act="del"]');
         if (del) {
             del.addEventListener('click', async function () {
+                if (!window.confirm('将永久删除「' + name + '」的全部官方立绘文件，确定吗？')) return;
                 try {
                     await removeSpriteFor(name);
                     toast('已清除立绘：' + name, null, 2500);
@@ -9510,7 +9520,7 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
     };
     let _mainX = 68, _sideXs = [26, 46];
     if (pos === 'custom') {
-        _mainX = Math.max(8, Math.min(92, Number(s.vnSpriteX) === undefined ? 68 : Number(s.vnSpriteX)));
+        _mainX = Math.max(8, Math.min(92, Number.isFinite(Number(s.vnSpriteX)) ? Number(s.vnSpriteX) : 68));
         const _toLeft = _mainX >= 50;
         _sideXs = _toLeft ? [_mainX - 42, _mainX - 22] : [_mainX + 42, _mainX + 22];
         _sideXs = _sideXs.map(function (x) { return Math.max(6, Math.min(94, x)); });
@@ -9864,7 +9874,8 @@ function galDirectorCacheKey(idx, raw, swipe) {
         .replace(/<!--\s*stage[\s\S]*?-->/gi, '')
         .replace(/<stage\b[^>]*\/?>/gi, '')
         .replace(/\s+/g, '');
-    return String(idx) + '§' + String(swipe || 0) + '§' + galHashStr(norm);
+    return String((function () { try { return chatKey(); } catch (e) { return ''; } })()) +
+        '§' + String(idx) + '§' + String(swipe || 0) + '§' + galHashStr(norm);
 }
 function galParseDirectorStages(raw) {
     const out = {};
@@ -9913,7 +9924,8 @@ async function galDirectorStages(st, raw) {
     let _busyKey = '';
     try {
         if (!st || !raw) return null;
-        const key = galHashStr(String(raw).slice(0, 200) + '§' + String(raw).length);
+        const _ck = (function () { try { return String(chatKey() || ''); } catch (e) { return ''; } })();
+        const key = galHashStr(_ck + '§' + String(raw).slice(0, 200) + '§' + String(raw).length);
         _busyKey = key;
         if (_directorStageCache[key]) return _directorStageCache[key];
         // 同一条消息只允许一个导演请求在跑，避免多次 galLoad 触发多份不同结果
@@ -12793,6 +12805,10 @@ function viewDirector() {
         (function () { const cur = effectiveBook(); if (cur && state.books.indexOf(cur) < 0) state.books.unshift(cur); return ''; })() +
         state.books.map(function (b) { return '<option value="' + esc(b) + '"' + (b === s.targetBook ? ' selected' : '') + '>' + esc(b) + '</option>'; }).join('') +
         '</select><div class="hint">会从这里解析「行动路线」的角色和场景词。</div></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">' +
+        '<button class="ac-btn pri" id="ac-dir-scan">LLM 扫描角色</button>' +
+        '<button class="ac-btn" id="ac-dir-refresh">重新读取</button>' +
+        '</div>' +
         (function () {
             const c = state.dirCache;
             if (!c || !c.dbCast) return '';
@@ -12819,7 +12835,7 @@ function viewDirector() {
         '<button class="ac-btn" id="ac-pick-addbtn">添加</button>' +
         '</div>' +
         ((settings().directorCharsExtra || []).length ? '<div class="hint" style="margin-bottom:8px">已手动添加：' + (settings().directorCharsExtra || []).map(function (x) { return esc(x) + ' <a href="#" data-delname="' + esc(x) + '" style="color:#e08">×</a>'; }).join('、') + '</div>' : '') +
-        (cache && cache.noScenes ? '<div class="hint" style="color:#ffd479;margin-bottom:8px">有 ' + cache.noScenes + ' 个角色没有场景词（手写条目常见），' +            '导演只能用她条目的关键词来判断该不该出场。想更准可以给她们补一段「介入机会」。' +            '<a href="#" id="ac-fix-jump" style="color:#8fd9b6">去一键修复</a></div>' : '') +        '<div class="hint" id="ac-pick-msg" style="margin-bottom:8px">自动认不出来的人，在这里手填。' +
+        (cache && cache.noScenes ? '<div class="hint" style="color:#ffd479;margin-bottom:8px">有 ' + cache.noScenes + ' 个角色没有场景词（手写条目常见），' +            '导演只能用她条目的关键词来判断该不该出场。想更准可以给她们补一段「介入机会」。' +            '</div>' : '') +        '<div class="hint" id="ac-pick-msg" style="margin-bottom:8px">自动认不出来的人，在这里手填。' +
         '填完会按名字去世界书里找她的条目（包含匹配，所以填「角色丑」能找到「角色丑性格补充」）。</div>' +
         '<div style="max-height:300px;overflow:auto">' +
         allChars.map(function (c) {
@@ -12863,20 +12879,6 @@ function viewDirector() {
             '<div class="ac-view" style="margin-top:8px;max-height:260px">' + esc(last.text) + '</div>' :
             '<div class="hint" style="margin-top:10px">还没注入过。点「预测这一轮」看看现在会安排谁。</div>') +
         '</div>';
-
-    h += '<div class="ac-card" style="background:#1b2224"><div class="h">一键修复世界书</div>' +
-        '<div class="hint">有些角色认不出来，是因为她的条目名不统一，或者名字没写进关键词。' +
-        '这里可以批量修好 —— 改的是你自己的世界书，改之前会列出具体改什么。</div>' +
-        '<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">' +
-        '<select id="ac-fix-style" style="width:auto;flex:0 0 auto;padding:6px 8px">' +
-        '<option value="marker">改成：名字（人设核心）</option>' +
-        '<option value="std">改成：角色卡 名字</option>' +
-        '</select>' +
-        '<button class="ac-btn" id="ac-fix-scan">分析一下</button>' +
-        '<button class="ac-btn pri" id="ac-fix-apply">执行修复</button>' +
-        '<button class="ac-btn" id="ac-fix-undo">撤销上次修复</button>' +
-        '</div>' +
-        '<div id="ac-fix-out" style="margin-top:10px"></div></div>';
 
     return h;
 }
@@ -13110,6 +13112,7 @@ function wireBackups() {
     });
     const clr = $('ac-clearsnap');
     if (clr) clr.addEventListener('click', function () {
+        if (!window.confirm('清空全部旧版整本快照？此操作不会影响当前世界书内容，但无法撤销。')) return;
         settings().backups = {};
         persist();
         toast('旧快照已清空，settings.json 会瘦身（下次保存生效）');
@@ -13644,27 +13647,44 @@ async function writeCharStateToBook(book) {
     if (!bk) throw new Error('没有目标世界书（先跟随角色卡，或手动选一本书）');
     const name = String(settings().charStateEntry || '人物变化记录（命运织机）');
     const content = charStateContent();
-    const TH_ = (function () { try { return window.TavernHelper; } catch (e) { return null; } })();
-    if (!TH_ || typeof TH_.getLorebookEntries !== 'function') throw new Error('页面上没有 TavernHelper（酒馆助手没加载？）');
-    const entries = await TH_.getLorebookEntries(bk);
-    const found = entries.find(function (e) { return String(e.comment || '') === name; });
+    const data = await getBook(bk);
+    data.entries = data.entries || {};
+    const entries = data.entries;
     const order = Number(settings().charStateOrder) || 10020;
-    if (found) {
-        await TH_.setLorebookEntries(bk, [{
-            uid: found.uid, content: content,
-            constant: true, enabled: true, disable: false,
-            position: 'at_depth_as_system', depth: 999, order: order, probability: 100,
-        }]);
+    const fields = {
+        content: content,
+        constant: true,
+        enabled: true,
+        disable: false,
+        position: 4,
+        depth: 999,
+        order: order,
+        probability: 100,
+        useProbability: true,
+        key: [],
+        keysecondary: [],
+        selective: false,
+        excludeRecursion: false,
+        preventRecursion: false,
+        delayUntilRecursion: 0,
+        group: '',
+        groupWeight: 100,
+        addMemo: false,
+    };
+    let foundKey = Object.keys(entries).find(function (k) {
+        return entries[k] && String(entries[k].comment || '') === name;
+    });
+    if (foundKey) {
+        Object.assign(entries[foundKey], fields);
     } else {
-        await TH_.createLorebookEntries(bk, [{
-            comment: name, content: content,
-            constant: true, enabled: true, type: 'constant',
-            position: 'at_depth_as_system', depth: 999, order: order, probability: 100,
-            key: [], keys: [], keysecondary: [],
-            exclude_recursion: false, prevent_recursion: false,
-            delay_until_recursion: 0, group: '', group_weight: 100,
-        }]);
+        let nextUid = 0;
+        for (const k of Object.keys(entries)) {
+            const n = Number(k);
+            if (Number.isFinite(n) && n >= nextUid) nextUid = n + 1;
+        }
+        entries[String(nextUid)] = Object.assign({ uid: nextUid, comment: name }, fields);
     }
+    await putBook(bk, data);
     const _csMap = charStateCur();
     const count = Object.keys(_csMap).filter(function (k) {
         return String(_csMap[k] || '').trim();
