@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
- * yek命运织机 v0.37.7 —— 酒馆助手（Tavern Helper）单文件版
+ * yek命运织机 v0.38.0 —— 酒馆助手（Tavern Helper）单文件版
  *
  * 用法：酒馆助手 → 脚本库 → 新建脚本 → 粘贴本文件全部内容 → 保存
  * 依赖：JS-Slash-Runner（酒馆助手）4.x
@@ -385,7 +385,7 @@ function galV2Resolve(segs, names) {
 const MODULE = 'AUTO-Character';   // 设置存储键，不要改（改了会丢配置）
 const TITLE = 'yek命运织机';       // 界面显示名
 const SHORT = '命运织机';
-const VERSION = '0.37.7';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
+const VERSION = '0.38.0';   // 和 manifest.json 保持一致，方便用户确认装的是哪版
 const ctx = getContext();   // 事件源之类不会变的东西用这个
 // 注意：酒馆的 getContext() 每次返回新对象，characterId / chat 都是快照。
 // 会随「换角色卡 / 换聊天」变化的字段必须每次现取，否则一直是旧值。
@@ -9988,7 +9988,8 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
         st.sceneCast = (st.sceneCast || []).filter(function (n) { return n !== _userName; });
     }
     const _hasDialogue = /[“"「『]/.test(String(segText || '')) || !!galExplicitSpeaker(segText);
-    const _twoLit = cast.length >= 2;
+    // 只让当前主角色高亮居中；其余角色在两侧待命（不再并排双高亮）
+    const _twoLit = false;
     // 固定槽位记忆：同一个人入场后永远留在原来的左/中/右，不因换焦点移动
     st.slotMap = st.slotMap || {};
     for (const _k of Object.keys(st.slotMap)) {
@@ -10096,8 +10097,8 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
             const _ii = Math.max(0, _idleNames.indexOf(img.dataset.name));
             _pos = (_ii % 2 === 0) ? _slot2X : _slot3X; // 待命角色分到左右下角
         } else if (!_twoLit) {
-            // 动作/旁白：主位回右侧三分之一；user 对话：单 NPC 居中
-            _pos = _hasDialogue ? '50vw' : (_slotMainX + 'vw');
+            // 单主位：当前角色永远居中放大；其他人在两侧待命
+            _pos = '50vw';
         } else if (cast.length <= 2) {
             _pos = slotIdx === 0 ? _slot0X : _slot1X;
         } else {
@@ -10110,9 +10111,9 @@ function galUpdateSprite(speaker, segText, narration, forcedEmo) {
         }
         img.style.setProperty('--ac-pos-x', _pos);
         if (_fitMode) {
-            // 谁 idle 谁缩小并下沉到画面角落
-            const _h = _isIdle ? 56 : (cast.length <= 2 ? 90 : 88);
-            const _wMax = _isIdle ? 26 : (cast.length <= 2 ? 44 : 40);
+            // 单主位放大；待命角色缩小、下沉到左右下角
+            const _h = _isIdle ? 52 : 100;
+            const _wMax = _isIdle ? 22 : 62;
             // 统一用高度对齐：宽度随原图比例，避免宽图被 30vw 卡小
             img.style.width = 'auto';
             img.style.height = _h + 'vh';
